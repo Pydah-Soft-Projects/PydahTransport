@@ -82,8 +82,13 @@ async function getSqlMetadata(pool) {
     let expiryOverridesMap = new Map();
 
     try {
-        const [courseRows] = await pool.query('SELECT id, name FROM courses');
-        coursesMap = new Map(courseRows.map(c => [c.name.toLowerCase().trim(), c.id]));
+        const [courseRows] = await pool.query('SELECT id, name, semesters_per_year FROM courses');
+        coursesMap = new Map(
+            courseRows.map(c => [
+                c.name.toLowerCase().trim(),
+                { id: c.id, semestersPerYear: Number(c.semesters_per_year || 2) }
+            ])
+        );
 
         const [ayRows] = await pool.query('SELECT id, year_label FROM academic_years');
         academicYearsMap = new Map(ayRows.map(ay => [String(ay.year_label).trim(), ay.id]));
@@ -170,23 +175,19 @@ async function resolveStudentExpiries(requests, customPool = null) {
                 : (tr.year_of_study != null ? Number(tr.year_of_study) : 1);
         }
 
-        const courseId = courseName ? coursesMap.get(courseName.toLowerCase().trim()) : null;
+        const courseInfo = courseName ? coursesMap.get(courseName.toLowerCase().trim()) : null;
+        const courseId = courseInfo ? courseInfo.id : null;
+        const expectedSemsPerYear = courseInfo ? courseInfo.semestersPerYear : 2;
         const academicYearId = academicYearsMap.get(requestAcademicYear);
 
         let resolvedSemEndDate = null;
         let resolvedExpiryDate = null;
 
-        // A. Match linked semester_id from SQL
-        if (tr.semester_id && semestersList.length > 0) {
-            const linkedSem = semestersList.find(s => Number(s.id) === Number(tr.semester_id));
-            if (linkedSem) {
-                resolvedSemEndDate = toDate(linkedSem.end_date);
-            }
-        }
-
-        // B. Fallback to latest configured semester matching (course, academic year, batch, year of study)
-        if (!resolvedSemEndDate && courseId && academicYearId && semestersList.length > 0) {
-            const matchedSems = semestersList.filter(sem => 
+        // A. Prefer the final semester of the academic year (e.g., Semester 2) matching (course, academic year, batch, year of study).
+        // Do not expire a student's pass on Semester 1's end date when Semester 2 has no end_date configured yet.
+        let matchedSems = [];
+        if (courseId && academicYearId && semestersList.length > 0) {
+            matchedSems = semestersList.filter(sem =>
                 Number(sem.course_id) === Number(courseId) &&
                 Number(sem.academic_year_id) === Number(academicYearId) &&
                 String(sem.batch || '') === String(batch || '') &&
@@ -194,9 +195,20 @@ async function resolveStudentExpiries(requests, customPool = null) {
             );
 
             if (matchedSems.length > 0) {
-                // Sort descending by semester_number to find the latest
                 matchedSems.sort((a, b) => Number(b.semester_number || 0) - Number(a.semester_number || 0));
-                resolvedSemEndDate = toDate(matchedSems[0].end_date);
+                const latestSem = matchedSems[0];
+                if (Number(latestSem.semester_number || 0) >= expectedSemsPerYear) {
+                    resolvedSemEndDate = toDate(latestSem.end_date);
+                }
+            }
+        }
+
+        // B. Fallback to linked semester_id only if no calendar semesters matched for this course/year/batch
+        // (and never expire early on Semester 1 when the course has >= 2 semesters per year).
+        if (!resolvedSemEndDate && matchedSems.length === 0 && tr.semester_id && semestersList.length > 0) {
+            const linkedSem = semestersList.find(s => Number(s.id) === Number(tr.semester_id));
+            if (linkedSem && Number(linkedSem.semester_number || 0) >= expectedSemsPerYear) {
+                resolvedSemEndDate = toDate(linkedSem.end_date);
             }
         }
 
@@ -214,11 +226,16 @@ async function resolveStudentExpiries(requests, customPool = null) {
             resolvedExpiryDate = resolvedSemEndDate;
         }
 
-        // E. Academic Year Fallback (June 30 of the ending year) if no calendar settings exist
+        // E. Do not fall back to June 30 for the current/upcoming academic year (leave expiry null until
+        // Semester 2's end date or a course_transport_expiry override is configured). Only expire
+        // prior academic years whose academic year end has already passed.
         if (!resolvedExpiryDate) {
             const endYear = getAcademicYearEndYear(requestAcademicYear);
             if (endYear) {
-                resolvedExpiryDate = new Date(`${endYear}-06-30T23:59:59.999Z`);
+                const academicEndFallback = new Date(`${endYear}-06-30T23:59:59.999Z`);
+                if (academicEndFallback < now) {
+                    resolvedExpiryDate = academicEndFallback;
+                }
             }
         }
 
