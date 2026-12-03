@@ -2285,13 +2285,17 @@ const TransportRequests = () => {
                                             </div>
                                         </div>
                                         {!isEmployee && (
-                                            req.effective_expiry_date ? (
+                                            req.is_expired !== undefined ? (
                                                 <>
-                                                    <DetailItem icon={Clock} label="Valid Until" value={formatDate(req.effective_expiry_date)} />
+                                                    <DetailItem
+                                                        icon={Clock}
+                                                        label="Valid Until"
+                                                        value={req.effective_expiry_date ? formatDate(req.effective_expiry_date) : 'Not configured'}
+                                                    />
                                                     <DetailItem
                                                         icon={Clock}
                                                         label="Pass Status"
-                                                        value={req.is_expired ? 'Expired' : 'Valid'}
+                                                        value={(req.is_expired || (req.status || '').toLowerCase() === 'expired') ? 'Expired' : 'Valid'}
                                                     />
                                                 </>
                                             ) : (
