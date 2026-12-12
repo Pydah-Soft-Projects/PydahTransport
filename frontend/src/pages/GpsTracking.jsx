@@ -651,6 +651,23 @@ export default function GpsTracking() {
   const [syncingReports, setSyncingReports] = useState(false);
   const [syncingVehicle, setSyncingVehicle] = useState({});
   const [syncingDate, setSyncingDate] = useState({});
+  const bgRefreshTimersRef = useRef([]);
+
+  useEffect(() => {
+    return () => {
+      bgRefreshTimersRef.current.forEach(clearTimeout);
+      bgRefreshTimersRef.current = [];
+    };
+  }, []);
+
+  const scheduleSilentNightStayRefresh = (fromStr, toStr) => {
+    bgRefreshTimersRef.current.forEach(clearTimeout);
+    bgRefreshTimersRef.current = [15000, 45000].map((delayMs) =>
+      setTimeout(() => {
+        fetchNightStayReportData(fromStr, toStr, true, false, true);
+      }, delayMs)
+    );
+  };
 
   const handleSyncSingleDate = async (dateStr, e) => {
     if (e) e.stopPropagation();
@@ -672,7 +689,10 @@ export default function GpsTracking() {
         if (currentTo) sessionStorage.setItem('gps_fleet_date_to', currentTo);
 
         if (activePageTab === 'nightstay') {
-          await fetchNightStayReportData(currentFrom, currentTo, true);
+          await fetchNightStayReportData(currentFrom, currentTo, true, false);
+          if (json.syncingInBackground) {
+            scheduleSilentNightStayRefresh(currentFrom, currentTo);
+          }
         } else if (activePageTab === 'fuel') {
           await fetchFuelReportData(currentFrom, currentTo, fuelSelectedVehicle, true);
         } else {
@@ -709,7 +729,7 @@ export default function GpsTracking() {
         if (currentTo) sessionStorage.setItem('gps_fleet_date_to', currentTo);
 
         if (activePageTab === 'nightstay') {
-          await fetchNightStayReportData(fromD, toD, true);
+          await fetchNightStayReportData(fromD, toD, true, false);
         } else if (activePageTab === 'fuel') {
           await fetchFuelReportData(fromD, toD, fuelSelectedVehicle, true);
         } else {
@@ -745,7 +765,10 @@ export default function GpsTracking() {
         if (currentTo) sessionStorage.setItem('gps_fleet_date_to', currentTo);
 
         if (activePageTab === 'nightstay') {
-          await fetchNightStayReportData(fromD, toD, true);
+          await fetchNightStayReportData(fromD, toD, true, false);
+          if (json.syncingInBackground) {
+            scheduleSilentNightStayRefresh(fromD, toD);
+          }
         } else if (activePageTab === 'fuel') {
           await fetchFuelReportData(fromD, toD, fuelSelectedVehicle, true);
         } else {
@@ -759,7 +782,7 @@ export default function GpsTracking() {
     }
   };
 
-  const fetchNightStayReportData = useCallback(async (overrideFrom, overrideTo, forceRefresh = false) => {
+  const fetchNightStayReportData = useCallback(async (overrideFrom, overrideTo, forceRefresh = false, triggerBackendRefresh = false, silent = false) => {
     const fromStr = overrideFrom || fleetDateFrom;
     const toStr = overrideTo || fleetDateTo;
     const requestedDates = buildClientDateRange(fromStr, toStr);
@@ -769,7 +792,9 @@ export default function GpsTracking() {
       setNightStayDates(requestedDates);
     }
 
-    if (!forceRefresh) {
+    if (forceRefresh) {
+      sessionStorage.removeItem(cacheKey);
+    } else {
       const cached = sessionStorage.getItem(cacheKey);
       if (cached) {
         try {
@@ -784,9 +809,11 @@ export default function GpsTracking() {
       }
     }
 
-    setNightStayLoading(true);
+    if (!silent) {
+      setNightStayLoading(true);
+    }
     try {
-      const url = `${API_BASE}/gps/nightstay-report?date_from=${fromStr}&date_to=${toStr}${forceRefresh ? '&refresh=true' : ''}`;
+      const url = `${API_BASE}/gps/nightstay-report?date_from=${fromStr}&date_to=${toStr}${triggerBackendRefresh ? '&refresh=true' : ''}`;
       const res = await apiFetch(url);
       const json = await res.json();
       if (res.ok && json.success && Array.isArray(json.data)) {
@@ -2200,7 +2227,7 @@ export default function GpsTracking() {
                     setIsFilterModalOpen(false);
                     setReportDates(buildClientDateRange(tempDateFrom, tempDateTo));
                     if (activePageTab === 'nightstay') {
-                      fetchNightStayReportData(tempDateFrom, tempDateTo, true);
+                      fetchNightStayReportData(tempDateFrom, tempDateTo, true, false);
                     } else {
                       fetchDayReport(tempDateFrom, tempDateTo, true);
                     }
@@ -2788,7 +2815,7 @@ export default function GpsTracking() {
 
                               return (
                                 <React.Fragment key={`${row.busNumber}-${dateStr}`}>
-                                  {/* OUT Column */}
+                                    {/* OUT Column */}
                                   <td className="px-0.5 py-1 text-center border-r border-slate-100 align-middle font-mono text-[11px] w-[50px] min-w-[50px]">
                                     {nightStayLoading ? (
                                       <div className="w-9 h-3.5 bg-slate-200/80 animate-pulse rounded mx-auto" />
@@ -2796,9 +2823,7 @@ export default function GpsTracking() {
                                       <span className="px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 font-extrabold border border-emerald-200/80 inline-block whitespace-nowrap text-[11px]" title="Departure Time from Stay Point">
                                         {outTime}
                                       </span>
-                                    ) : (
-                                      <span className="text-slate-300 font-bold text-[10px]">—</span>
-                                    )}
+                                    ) : null}
                                   </td>
 
                                   {/* IN Column */}
@@ -2821,9 +2846,7 @@ export default function GpsTracking() {
                                           </span>
                                         );
                                       })()
-                                    ) : (
-                                      <span className="text-slate-300 font-bold text-[10px]">—</span>
-                                    )}
+                                    ) : null}
                                   </td>
                                 </React.Fragment>
                               );

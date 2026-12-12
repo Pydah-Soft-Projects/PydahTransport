@@ -1147,107 +1147,155 @@ const parseNightStayFromTggReport = (tggData, vehName, stageLat, stageLng, stayR
   if (!tggData || typeof tggData !== 'object') return {};
 
   const daysResult = {}; // { 'YYYY-MM-DD': { firstIn: '07:30', lastOut: '17:15' } }
+  const hasCoords = Number.isFinite(stageLat) && Number.isFinite(stageLng) && stageLat !== 0 && stageLng !== 0;
+
+  let vehTarget = (vehName && tggData[vehName]) ? tggData[vehName] : null;
+  if (!vehTarget && vehName) {
+    const targetKey = extractPlateKey(vehName);
+    const targetDigits = String(vehName).replace(/\D/g, '').slice(-4);
+    for (const k of Object.keys(tggData)) {
+      if (extractPlateKey(k) === targetKey || (targetDigits.length === 4 && String(k).replace(/\D/g, '').slice(-4) === targetDigits)) {
+        vehTarget = tggData[k];
+        break;
+      }
+    }
+  }
+  const activeContainer = vehTarget || tggData;
+
+  const unwrapRows = (section) => {
+    if (!section || typeof section !== 'object') return [];
+    let container = section;
+    if (!Array.isArray(section)) {
+      if (vehName && section[vehName]) {
+        container = section[vehName];
+      } else {
+        const values = Object.values(section);
+        const firstVal = values[0];
+        if (firstVal && typeof firstVal === 'object' && !firstVal.c && !('1' in firstVal)) {
+          container = firstVal;
+        }
+      }
+    }
+    return Array.isArray(container) ? container : Object.values(container);
+  };
+
+  const recordMorningDeparture = (rawTime, lat, lng, stayLabel) => {
+    if (!rawTime || typeof rawTime !== 'string') return;
+    const parts = rawTime.trim().split(' ');
+    const dateStr = normalizeDateStrInTgg(parts[0]) || parts[0];
+    const timeStr = parts[1]?.substring(0, 5);
+    if (!dateStr || !timeStr || timeStr < '04:00' || timeStr > '11:00') return;
+    const nLat = lat != null ? parseFloat(lat) : NaN;
+    const nLng = lng != null ? parseFloat(lng) : NaN;
+    const match = hasCoords && Number.isFinite(nLat) && Number.isFinite(nLng) &&
+      calculateDistanceMeters(stageLat, stageLng, nLat, nLng) <= stayRadius;
+    const labelMatch = !hasCoords && stayLabel && String(stayLabel).toLowerCase().includes('stay');
+    if (!match && !labelMatch) return;
+    if (!daysResult[dateStr]) daysResult[dateStr] = { firstIn: '—', lastOut: '—' };
+    if (daysResult[dateStr].firstIn === '—' || timeStr > daysResult[dateStr].firstIn) {
+      daysResult[dateStr].firstIn = timeStr;
+    }
+  };
+
+  const recordEveningArrival = (rawTime, lat, lng, stayLabel) => {
+    if (!rawTime || typeof rawTime !== 'string') return;
+    const parts = rawTime.trim().split(' ');
+    const dateStr = normalizeDateStrInTgg(parts[0]) || parts[0];
+    const timeStr = parts[1]?.substring(0, 5);
+    if (!dateStr || !timeStr || timeStr < '15:00') return;
+    const nLat = lat != null ? parseFloat(lat) : NaN;
+    const nLng = lng != null ? parseFloat(lng) : NaN;
+    const match = hasCoords && Number.isFinite(nLat) && Number.isFinite(nLng) &&
+      calculateDistanceMeters(stageLat, stageLng, nLat, nLng) <= stayRadius;
+    const labelMatch = !hasCoords && stayLabel && String(stayLabel).toLowerCase().includes('stay');
+    if (!match && !labelMatch) return;
+    if (!daysResult[dateStr]) daysResult[dateStr] = { firstIn: '—', lastOut: '—' };
+    if (daysResult[dateStr].lastOut === '—' || timeStr < daysResult[dateStr].lastOut) {
+      daysResult[dateStr].lastOut = timeStr;
+    }
+  };
 
   // 1. Check Geofences entry/exit
   const gfLogs = parseGeofencesFromTgg(tggData, vehName);
   gfLogs.forEach(log => {
-    const inLat = log.latIn;
-    const inLng = log.lngIn;
-    const outLat = log.latOut;
-    const outLng = log.lngOut;
-
-    const hasCoords = Number.isFinite(stageLat) && Number.isFinite(stageLng) && stageLat !== 0 && stageLng !== 0;
-
-    const matchIn = hasCoords && inLat != null && inLng != null && calculateDistanceMeters(stageLat, stageLng, inLat, inLng) <= stayRadius;
-    const matchOut = hasCoords && outLat != null && outLng != null && calculateDistanceMeters(stageLat, stageLng, outLat, outLng) <= stayRadius;
-    const isStayGeofence = log.geofence && (String(log.geofence).toLowerCase().includes('stay') || String(log.geofence).toLowerCase().includes('night'));
+    const matchIn = hasCoords && log.latIn != null && log.lngIn != null &&
+      calculateDistanceMeters(stageLat, stageLng, log.latIn, log.lngIn) <= stayRadius;
+    const matchOut = hasCoords && log.latOut != null && log.lngOut != null &&
+      calculateDistanceMeters(stageLat, stageLng, log.latOut, log.lngOut) <= stayRadius;
+    const isStayGeofence = log.geofence && (
+      String(log.geofence).toLowerCase().includes('stay') ||
+      String(log.geofence).toLowerCase().includes('night')
+    );
 
     // Evening Arrival at Night Stay Point (OUT Column in UI)
-    if (log.timeIn && log.timeIn !== '—') {
+    if (log.timeIn && log.timeIn !== '—' && (matchIn || isStayGeofence || !hasCoords)) {
       const timeParts = String(log.timeIn).trim().split(' ');
-      const dateStr = timeParts[0];
+      const dateStr = normalizeDateStrInTgg(timeParts[0]) || timeParts[0];
       const timeStr = timeParts[1]?.substring(0, 5);
       if (dateStr && timeStr && timeStr >= '15:00') {
         if (!daysResult[dateStr]) daysResult[dateStr] = { firstIn: '—', lastOut: '—' };
-        if (matchIn || matchOut || isStayGeofence || !hasCoords) {
-          if (daysResult[dateStr].lastOut === '—' || timeStr < daysResult[dateStr].lastOut) {
-            daysResult[dateStr].lastOut = timeStr;
-          }
+        if (daysResult[dateStr].lastOut === '—' || timeStr < daysResult[dateStr].lastOut) {
+          daysResult[dateStr].lastOut = timeStr;
         }
       }
     }
 
     // Morning Departure from Night Stay Point (IN Column in UI)
-    if (log.timeOut && log.timeOut !== '—') {
+    if (log.timeOut && log.timeOut !== '—' && (matchOut || isStayGeofence || !hasCoords)) {
       const timeParts = String(log.timeOut).trim().split(' ');
-      const dateStr = timeParts[0];
+      const dateStr = normalizeDateStrInTgg(timeParts[0]) || timeParts[0];
       const timeStr = timeParts[1]?.substring(0, 5);
       if (dateStr && timeStr && timeStr >= '04:00' && timeStr <= '11:00') {
         if (!daysResult[dateStr]) daysResult[dateStr] = { firstIn: '—', lastOut: '—' };
-        if (matchIn || matchOut || isStayGeofence || !hasCoords) {
-          if (daysResult[dateStr].firstIn === '—' || timeStr > daysResult[dateStr].firstIn) {
-            daysResult[dateStr].firstIn = timeStr;
-          }
+        if (daysResult[dateStr].firstIn === '—' || timeStr > daysResult[dateStr].firstIn) {
+          daysResult[dateStr].firstIn = timeStr;
         }
       }
     }
   });
 
-  // 2. Also check Stops / Trips / Movement dictionary in tggData if available
-  const extractStops = (obj) => {
-    if (!obj || typeof obj !== 'object') return;
-    const entries = Array.isArray(obj) ? obj : Object.values(obj);
-    entries.forEach(item => {
-      if (!item || typeof item !== 'object') return;
-      const c = item.c || item;
+  // 2. Check Trips inside vehicle Daily Report (c['1'] = start, c['3'] = end)
+  const tripsSection = activeContainer.Trips || tggData.Trips;
+  if (tripsSection) {
+    unwrapRows(tripsSection).forEach(item => {
+      const c = item?.c || item;
+      if (!c || typeof c !== 'object') return;
+      const depTime = c['1']?.t || c['2']?.t || c.startTime || c.depTime;
+      const depLat = c['1']?.y ?? c['2']?.y ?? c.lat;
+      const depLng = c['1']?.x ?? c['2']?.x ?? c.lng;
 
-      const depTime = c['2']?.t || c.startTime || c.depTime;
-      const depLat = c['2']?.y ?? c.lat;
-      const depLng = c['2']?.x ?? c.lng;
+      const arrTime = c['3']?.t || c['4']?.t || c.endTime || c.arrTime;
+      const arrLat = c['3']?.y ?? c['4']?.y ?? c.lat;
+      const arrLng = c['3']?.x ?? c['4']?.x ?? c.lng;
 
-      const arrTime = c['4']?.t || c.endTime || c.arrTime;
-      const arrLat = c['4']?.y ?? c.lat;
-      const arrLng = c['4']?.x ?? c.lng;
-
-      const hasCoords = Number.isFinite(stageLat) && Number.isFinite(stageLng) && stageLat !== 0 && stageLng !== 0;
-
-      // Morning departure from night stay stage
-      if (depTime && typeof depTime === 'string') {
-        const parts = depTime.trim().split(' ');
-        const dateStr = parts[0];
-        const timeStr = parts[1]?.substring(0, 5);
-        if (dateStr && timeStr && timeStr >= '04:00' && timeStr <= '11:00') {
-          const match = hasCoords && depLat != null && depLng != null && calculateDistanceMeters(stageLat, stageLng, parseFloat(depLat), parseFloat(depLng)) <= stayRadius;
-          if (match || (!hasCoords && c['1'] && String(c['1']).toLowerCase().includes('stay'))) {
-            if (!daysResult[dateStr]) daysResult[dateStr] = { firstIn: '—', lastOut: '—' };
-            if (daysResult[dateStr].firstIn === '—' || timeStr < daysResult[dateStr].firstIn) {
-              daysResult[dateStr].firstIn = timeStr;
-            }
-          }
-        }
-      }
-
-      // Evening arrival at night stay stage
-      if (arrTime && typeof arrTime === 'string') {
-        const parts = arrTime.trim().split(' ');
-        const dateStr = parts[0];
-        const timeStr = parts[1]?.substring(0, 5);
-        if (dateStr && timeStr && timeStr >= '15:00') {
-          const match = hasCoords && arrLat != null && arrLng != null && calculateDistanceMeters(stageLat, stageLng, parseFloat(arrLat), parseFloat(arrLng)) <= stayRadius;
-          if (match || (!hasCoords && c['3'] && String(c['3']).toLowerCase().includes('stay'))) {
-            if (!daysResult[dateStr]) daysResult[dateStr] = { firstIn: '—', lastOut: '—' };
-            if (daysResult[dateStr].lastOut === '—' || timeStr > daysResult[dateStr].lastOut) {
-              daysResult[dateStr].lastOut = timeStr;
-            }
-          }
-        }
-      }
+      recordMorningDeparture(depTime, depLat, depLng, c['2']?.t || c['1']);
+      recordEveningArrival(arrTime, arrLat, arrLng, c['4']?.t || c['3']);
     });
-  };
+  }
 
-  if (tggData.Stops) extractStops(tggData.Stops);
-  if (tggData.Trips) extractStops(tggData.Trips);
-  if (tggData['Movement Report']) extractStops(tggData['Movement Report']);
+  // 3. Check Parkings / Stops / Movement Report (c['1'] = parking start, c['2'] = parking end)
+  const parkingSections = [
+    activeContainer.Parkings || tggData.Parkings,
+    activeContainer.Stops || tggData.Stops,
+    activeContainer['Movement Report'] || tggData['Movement Report']
+  ];
+  parkingSections.forEach(sec => {
+    if (!sec) return;
+    unwrapRows(sec).forEach(item => {
+      const c = item?.c || item;
+      if (!c || typeof c !== 'object') return;
+      const startTime = c['1']?.t || c['2']?.t || c.startTime || c.arrTime;
+      const startLat = c['1']?.y ?? c['4']?.y ?? c.lat;
+      const startLng = c['1']?.x ?? c['4']?.x ?? c.lng;
+
+      const endTime = c['2']?.t || c['4']?.t || c.endTime || c.depTime;
+      const endLat = c['2']?.y ?? c['1']?.y ?? c['4']?.y ?? c.lat;
+      const endLng = c['2']?.x ?? c['1']?.x ?? c['4']?.x ?? c.lng;
+
+      recordEveningArrival(startTime, startLat, startLng, c['4']?.t || c['3']);
+      recordMorningDeparture(endTime, endLat, endLng, c['4']?.t || c['1']);
+    });
+  });
 
   return daysResult;
 };

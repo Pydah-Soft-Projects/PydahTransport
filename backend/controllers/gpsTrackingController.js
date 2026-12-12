@@ -1547,26 +1547,69 @@ const fetchFuelDayReport = async (req, res) => {
   }
 };
 
+const inFlightBulkSyncs = new Map();
+
 /**
  * POST /api/gps/sync-reports
  * Manually triggers background sync for requested date range
  */
 const triggerManualReportSync = async (req, res) => {
   try {
-    const { date_from, date_to, busNumber, bus_number, vehicle_name, reportType, report_type } = req.body || req.query || {};
+    const { date_from, date_to, busNumber, bus_number, vehicle_name, reportType, report_type, fullRefresh } = req.body || req.query || {};
     const targetBus = busNumber || bus_number || vehicle_name || null;
     const rType = reportType || report_type || 'day_in_out';
     const dateToParam = date_to || new Date().toISOString().split('T')[0];
     const dateFromParam = date_from || dateToParam;
     const dates = buildDateRangeArray(dateFromParam, dateToParam);
+    // Force full re-fetch only for single-bus, single-date, or explicit fullRefresh; bulk multi-day clicks skip already-COMPLETE past dates
+    const forceFullSync = Boolean(targetBus || dates.length <= 1 || fullRefresh === true || fullRefresh === 'true');
 
-    console.log(`[ManualSync] Sync requested for dates: ${dates.join(', ')} (Type: ${rType})${targetBus ? ` for bus: ${targetBus}` : ''} by user: ${req.user?.username || 'admin'}`);
-    const syncRes = await syncAllReportsForDates(dates, true, targetBus, rType);
+    console.log(`[ManualSync] Sync requested for dates: ${dates.join(', ')} (Type: ${rType}, force=${forceFullSync})${targetBus ? ` for bus: ${targetBus}` : ''} by user: ${req.user?.username || 'admin'}`);
+
+    // Single-bus sync is fast (~1-3s), so await completion directly
+    if (targetBus) {
+      const syncRes = await syncAllReportsForDates(dates, forceFullSync, targetBus, rType);
+      return res.status(200).json({
+        success: true,
+        syncingInBackground: false,
+        message: `Successfully synced ${rType} reports for ${dates.length} date(s) (${targetBus})`,
+        details: syncRes
+      });
+    }
+
+    // Bulk fleet sync: deduplicate concurrent clicks and return within ~1.5s so the UI loads fast from DB while TGG sync finishes in background
+    const syncKey = `${rType}_${dates.join(',')}_${forceFullSync}`;
+    let syncPromise = inFlightBulkSyncs.get(syncKey);
+    if (!syncPromise) {
+      syncPromise = syncAllReportsForDates(dates, forceFullSync, null, rType)
+        .catch((err) => {
+          console.error(`[ManualSync] Background sync error (${syncKey}):`, err.message);
+          return { success: false, error: err.message };
+        })
+        .finally(() => {
+          inFlightBulkSyncs.delete(syncKey);
+        });
+      inFlightBulkSyncs.set(syncKey, syncPromise);
+    }
+
+    const raceResult = await Promise.race([
+      syncPromise.then((details) => ({ done: true, details })),
+      new Promise((resolve) => setTimeout(() => resolve({ done: false }), 1500))
+    ]);
+
+    if (raceResult.done) {
+      return res.status(200).json({
+        success: true,
+        syncingInBackground: false,
+        message: `Successfully synced ${rType} reports for ${dates.length} date(s)`,
+        details: raceResult.details
+      });
+    }
 
     return res.status(200).json({
       success: true,
-      message: `Successfully synced ${rType} reports for ${dates.length} date(s)${targetBus ? ` (${targetBus})` : ''}`,
-      details: syncRes
+      syncingInBackground: true,
+      message: `Syncing ${rType} reports in background; showing latest database records`
     });
   } catch (err) {
     return res.status(500).json({

@@ -37,7 +37,8 @@ const runTodaySync = async () => {
   try {
     const todayStr = getIstDateString(0);
     console.log(`[GpsSyncWorker] Running active daytime sync for today (${todayStr})...`);
-    await syncAllReportsForDates([todayStr], true);
+    await syncAllReportsForDates([todayStr], true, null, 'day_in_out');
+    await syncAllReportsForDates([todayStr], true, null, 'night_stay');
   } catch (err) {
     console.error('[GpsSyncWorker] Daytime sync error:', err.message);
   } finally {
@@ -51,7 +52,8 @@ const runNightlyReconciliation = async () => {
   try {
     const yesterdayStr = getIstDateString(-1);
     console.log(`[GpsSyncWorker] Running nightly reconciliation freeze for yesterday (${yesterdayStr})...`);
-    await syncAllReportsForDates([yesterdayStr], true);
+    await syncAllReportsForDates([yesterdayStr], true, null, 'day_in_out');
+    await syncAllReportsForDates([yesterdayStr], true, null, 'night_stay');
   } catch (err) {
     console.error('[GpsSyncWorker] Nightly reconciliation error:', err.message);
   } finally {

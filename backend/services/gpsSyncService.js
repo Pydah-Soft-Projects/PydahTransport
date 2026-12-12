@@ -460,6 +460,8 @@ const syncFuelDayReportForDates = async (dates, forceRefresh = false, targetBusN
 const syncNightStayReportForDates = async (dates, forceRefresh = false, targetBusNumber = null) => {
   if (!Array.isArray(dates) || dates.length === 0) return { success: true, count: 0 };
 
+  const todayStr = new Date().toISOString().split('T')[0];
+
   let buses = await Bus.find({ status: 'Active' }).lean();
   if (targetBusNumber) {
     const tKey = extractPlateKey(targetBusNumber);
@@ -486,9 +488,48 @@ const syncNightStayReportForDates = async (dates, forceRefresh = false, targetBu
     return hasDirectStayPoint || hasStageStayPoint;
   });
 
+  const vehiclesRes = await fetchVehiclesListFromTgg();
+  const tggVehicles = (vehiclesRes.success && Array.isArray(vehiclesRes.data)) ? vehiclesRes.data : [];
+
+  const syncableBuses = configuredBuses.filter(bus => Boolean(findMatchingTggVehicle(bus, tggVehicles)));
+  const busesForDateCheck = syncableBuses.length > 0 ? syncableBuses : configuredBuses;
+
+  // Skip past dates where all TGG-tracked buses already have COMPLETE records (unless forceRefresh)
+  const existingDocs = await GpsNightStayReport.find({ date: { $in: dates } }).lean();
+  let datesToSync = dates;
+  if (!forceRefresh) {
+    datesToSync = dates.filter(dateStr => {
+      if (dateStr === todayStr) return true;
+      for (const bus of busesForDateCheck) {
+        const busPlateKey = extractPlateKey(bus.busNumber);
+        const doc = existingDocs.find(d => d.date === dateStr && (
+          d.busNumber === bus.busNumber ||
+          extractPlateKey(d.busNumber) === busPlateKey ||
+          extractPlateKey(d.tggVehicleName) === busPlateKey
+        ));
+        if (!doc || doc.syncStatus !== 'COMPLETE') {
+          return true;
+        }
+      }
+      return false;
+    });
+  }
+
+  if (datesToSync.length === 0) {
+    console.log(`[GpsSyncService] All requested past Night Stay dates (${dates.join(', ')}) are already COMPLETE in DB. Skipping TGG API query.`);
+    return { success: true, count: 0 };
+  }
+
+  const existingDocMap = new Map();
+  existingDocs.forEach(d => {
+    if (d.date && d.busNumber) {
+      existingDocMap.set(`${d.date}_${d.busNumber}`, d);
+    }
+  });
+
   // Purge any default unconfigured docs from MongoDB for these dates
   await GpsNightStayReport.deleteMany({
-    date: { $in: dates },
+    date: { $in: datesToSync },
     $or: [
       { nightStayLocation: 'Campus / Assigned Night Stay' },
       { nightStayLocation: 'Night Stay Point' },
@@ -496,15 +537,38 @@ const syncNightStayReportForDates = async (dates, forceRefresh = false, targetBu
     ]
   });
 
-  const vehiclesRes = await fetchVehiclesListFromTgg();
-  const tggVehicles = (vehiclesRes.success && Array.isArray(vehiclesRes.data)) ? vehiclesRes.data : [];
+  const dateFromStr = `${datesToSync[0]} 00:00:00`;
+  const dateToStr = `${datesToSync[datesToSync.length - 1]} 23:59:59`;
 
-  const dateFromStr = `${dates[0]} 00:00:00`;
-  const dateToStr = `${dates[dates.length - 1]} 23:59:59`;
-
-  const todayStr = new Date().toISOString().split('T')[0];
-  const BATCH_SIZE = 3;
+  const BATCH_SIZE = 2;
   let totalSaved = 0;
+  const bulkOps = [];
+
+  const fetchWindowedInsideLogs = async (tggVehicleName, dStr, windows, stageLat, stageLng, stayRadius) => {
+    const insideLogs = [];
+    for (const [startTime, endTime] of windows) {
+      const msgRes = await fetchVehicleMessagesFromTgg({
+        vehicle_name: tggVehicleName,
+        date_from: `${dStr} ${startTime}`,
+        date_to: `${dStr} ${endTime}`
+      });
+      if (msgRes.success && Array.isArray(msgRes.data)) {
+        msgRes.data.forEach(log => {
+          const pLat = parseFloat(log.latitude || log.lat || log.y);
+          const pLng = parseFloat(log.longitude || log.lng || log.x);
+          const timeStr = log.timeStr || (log.timestamp && log.timestamp.includes(' ') ? log.timestamp.split(' ')[1]?.substring(0, 5) : null);
+          if (Number.isFinite(pLat) && Number.isFinite(pLng) && timeStr) {
+            const dist = calculateDistanceMeters(stageLat, stageLng, pLat, pLng);
+            if (dist <= stayRadius) {
+              insideLogs.push({ timeStr, rawTime: log.timestamp });
+            }
+          }
+        });
+      }
+    }
+    insideLogs.sort((a, b) => a.timeStr.localeCompare(b.timeStr));
+    return insideLogs;
+  };
 
   for (let i = 0; i < configuredBuses.length; i += BATCH_SIZE) {
     const batch = configuredBuses.slice(i, i + BATCH_SIZE);
@@ -523,7 +587,8 @@ const syncNightStayReportForDates = async (dates, forceRefresh = false, targetBu
       const stayPointName = stayPointStage?.stageName || routeObj?.nightStayPoint?.stageName || 'Night Stay Point';
       const stageLat = Number(stayPointStage?.latitude ?? routeObj?.nightStayPoint?.latitude) || null;
       const stageLng = Number(stayPointStage?.longitude ?? routeObj?.nightStayPoint?.longitude) || null;
-      const stayRadius = Number(stayPointStage?.radius ?? routeObj?.nightStayPoint?.radius) || 1500;
+      const configuredRadius = Number(stayPointStage?.radius ?? routeObj?.nightStayPoint?.radius) || 1500;
+      const stayRadius = Math.max(configuredRadius, 1500);
 
       const matchedTgg = findMatchingTggVehicle(bus, tggVehicles);
       if (!matchedTgg) {
@@ -532,69 +597,66 @@ const syncNightStayReportForDates = async (dates, forceRefresh = false, targetBu
       }
       const tggVehicleName = matchedTgg.name;
 
-      // Primary Engine: Fetch TGG Daily Report (Geofences + Movement/Stops)
+      // Primary Engine: Fetch TGG Daily Report (Geofences + Trips + Parkings) with 1 retry on transient TGG error/timeout
       let reportStayData = {};
-      try {
-        const reportRes = await fetchReportsFromTgg({
-          vehicle_name: tggVehicleName,
-          date_from: dateFromStr,
-          date_to: dateToStr,
-          template: 'Daily Report',
-          timeoutMs: 15000
-        });
-        if (reportRes.success && reportRes.data && !reportRes.data.Unitid_err) {
-          reportStayData = parseNightStayFromTggReport(reportRes.data, tggVehicleName, stageLat, stageLng, stayRadius);
+      let hasTggDailyReport = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const reportRes = await fetchReportsFromTgg({
+            vehicle_name: tggVehicleName,
+            date_from: dateFromStr,
+            date_to: dateToStr,
+            template: 'Daily Report',
+            timeoutMs: 15000
+          });
+          if (reportRes.success && reportRes.data && !reportRes.data.Unitid_err && !reportRes.data.Error) {
+            hasTggDailyReport = true;
+            reportStayData = parseNightStayFromTggReport(reportRes.data, tggVehicleName, stageLat, stageLng, stayRadius);
+            break;
+          }
+          if (attempt === 0) {
+            console.warn(`[GpsSync] Daily report returned empty/error for ${tggVehicleName} (${reportRes.data?.Error || reportRes.error || 'unknown'}). Retrying...`);
+            await sleep(800);
+          }
+        } catch (err) {
+          console.warn(`[GpsSync] Daily report fetch for night stay failed for ${tggVehicleName}:`, err.message);
+          if (attempt === 0) await sleep(800);
         }
-      } catch (err) {
-        console.warn(`[GpsSync] Daily report fetch for night stay failed for ${tggVehicleName}:`, err.message);
       }
 
-      for (const dStr of dates) {
+      for (const dStr of datesToSync) {
         const isToday = (dStr === todayStr);
         let firstInTime = reportStayData[dStr]?.firstIn || '—';
         let lastOutTime = reportStayData[dStr]?.lastOut || '—';
 
-        // Secondary Fallback Engine: Scan position history (Messages API) if primary report returned empty
-        if ((firstInTime === '—' || lastOutTime === '—') && Number.isFinite(stageLat) && Number.isFinite(stageLng) && stageLat !== 0 && stageLng !== 0) {
+        // Secondary Fallback Engine: Scan position history in <=2-hour windows only for explicit single-bus sync if Daily Report failed
+        const allowFallbackScan = !hasTggDailyReport && Boolean(targetBusNumber);
+        if (allowFallbackScan && (firstInTime === '—' || lastOutTime === '—') && Number.isFinite(stageLat) && Number.isFinite(stageLng) && stageLat !== 0 && stageLng !== 0) {
           try {
-            const msgRes = await fetchVehicleMessagesFromTgg({
-              vehicle_name: tggVehicleName,
-              date_from: `${dStr} 04:00:00`,
-              date_to: `${dStr} 23:00:00`
-            });
+            if (firstInTime === '—') {
+              const mornWindows = [
+                ['04:00:00', '05:59:59'],
+                ['06:00:00', '07:59:59'],
+                ['08:00:00', '09:59:59'],
+                ['10:00:00', '11:00:00']
+              ];
+              const mornLogs = await fetchWindowedInsideLogs(tggVehicleName, dStr, mornWindows, stageLat, stageLng, stayRadius);
+              if (mornLogs.length > 0) {
+                firstInTime = mornLogs[mornLogs.length - 1].timeStr;
+              }
+            }
 
-            if (msgRes.success && Array.isArray(msgRes.data) && msgRes.data.length > 0) {
-              const insideLogs = [];
-
-              msgRes.data.forEach(log => {
-                const pLat = parseFloat(log.latitude || log.lat || log.y);
-                const pLng = parseFloat(log.longitude || log.lng || log.x);
-                const timeStr = log.timeStr || (log.timestamp && log.timestamp.includes(' ') ? log.timestamp.split(' ')[1]?.substring(0, 5) : null);
-
-                if (Number.isFinite(pLat) && Number.isFinite(pLng) && timeStr) {
-                  const dist = calculateDistanceMeters(stageLat, stageLng, pLat, pLng);
-                  if (dist <= stayRadius) {
-                    insideLogs.push({ timeStr, rawTime: log.timestamp });
-                  }
-                }
-              });
-
-              if (insideLogs.length > 0) {
-                // Evening Arrival at Night Stay Point (OUT column in UI)
-                if (lastOutTime === '—') {
-                  const eveLogs = insideLogs.filter(l => l.timeStr >= '15:00');
-                  if (eveLogs.length > 0) {
-                    lastOutTime = eveLogs[0].timeStr;
-                  }
-                }
-
-                // Morning Departure from Night Stay Point (IN column in UI)
-                if (firstInTime === '—') {
-                  const mornLogs = insideLogs.filter(l => l.timeStr >= '04:00' && l.timeStr <= '11:00');
-                  if (mornLogs.length > 0) {
-                    firstInTime = mornLogs[mornLogs.length - 1].timeStr;
-                  }
-                }
+            if (lastOutTime === '—') {
+              const eveWindows = [
+                ['15:00:00', '16:59:59'],
+                ['17:00:00', '18:59:59'],
+                ['19:00:00', '20:59:59'],
+                ['21:00:00', '22:59:59'],
+                ['23:00:00', '23:59:59']
+              ];
+              const eveLogs = await fetchWindowedInsideLogs(tggVehicleName, dStr, eveWindows, stageLat, stageLng, stayRadius);
+              if (eveLogs.length > 0) {
+                lastOutTime = eveLogs[0].timeStr;
               }
             }
           } catch (e) {
@@ -602,31 +664,46 @@ const syncNightStayReportForDates = async (dates, forceRefresh = false, targetBu
           }
         }
 
-        await GpsNightStayReport.updateOne(
-          { date: dStr, busNumber: bus.busNumber },
-          {
-            $set: {
-              tggVehicleName,
-              routeId: routeId || null,
-              routeName: routeName || null,
-              campus: bus.campus || null,
-              nightStayLocation: stayPointName,
-              lat: stageLat,
-              lng: stageLng,
-              stopDurationMinutes: 480, // Default overnight stay 8 hrs
-              firstInTime,
-              lastOutTime,
-              syncStatus: isToday ? 'INCOMPLETE' : 'COMPLETE',
-              lastSyncedAt: new Date()
-            }
-          },
-          { upsert: true }
-        );
+        // Non-destructive upsert: preserve previously captured valid times if API returned blank
+        const existingDoc = existingDocMap.get(`${dStr}_${bus.busNumber}`);
+        const resolvedFirstIn = (firstInTime && firstInTime !== '—')
+          ? firstInTime
+          : ((existingDoc?.firstInTime && existingDoc.firstInTime !== '—') ? existingDoc.firstInTime : '—');
+        const resolvedLastOut = (lastOutTime && lastOutTime !== '—')
+          ? lastOutTime
+          : ((existingDoc?.lastOutTime && existingDoc.lastOutTime !== '—') ? existingDoc.lastOutTime : '—');
+
+        bulkOps.push({
+          updateOne: {
+            filter: { date: dStr, busNumber: bus.busNumber },
+            update: {
+              $set: {
+                tggVehicleName,
+                routeId: routeId || null,
+                routeName: routeName || null,
+                campus: bus.campus || null,
+                nightStayLocation: stayPointName,
+                lat: stageLat,
+                lng: stageLng,
+                stopDurationMinutes: 480, // Default overnight stay 8 hrs
+                firstInTime: resolvedFirstIn,
+                lastOutTime: resolvedLastOut,
+                syncStatus: isToday ? 'INCOMPLETE' : 'COMPLETE',
+                lastSyncedAt: new Date()
+              }
+            },
+            upsert: true
+          }
+        });
         totalSaved++;
       }
     }));
 
-    await sleep(300);
+    await sleep(400);
+  }
+
+  if (bulkOps.length > 0) {
+    await GpsNightStayReport.bulkWrite(bulkOps, { ordered: false });
   }
 
   return { success: true, count: totalSaved };
