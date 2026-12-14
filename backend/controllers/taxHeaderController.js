@@ -1,11 +1,107 @@
 const TaxHeader = require('../models/TaxHeader');
 
+const ALLOWED_FIELD_TYPES = new Set(['text', 'number', 'date', 'textarea', 'select']);
+
+const normalizeFields = (rawFields) => {
+    if (!Array.isArray(rawFields)) return [];
+    const usedKeys = new Set();
+    const cleaned = [];
+
+    for (const item of rawFields) {
+        if (!item || typeof item !== 'object') continue;
+        const label = String(item.label || item.name || '').trim();
+        if (!label) continue;
+
+        const baseKey = String(item.key || label)
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '') || 'field';
+
+        let uniqueKey = baseKey;
+        let idx = 2;
+        while (usedKeys.has(uniqueKey)) {
+            uniqueKey = `${baseKey}_${idx++}`;
+        }
+        usedKeys.add(uniqueKey);
+
+        const type = ALLOWED_FIELD_TYPES.has(item.type) ? item.type : 'text';
+        const options = type === 'select'
+            ? (Array.isArray(item.options)
+                ? item.options.map((o) => String(o).trim()).filter(Boolean)
+                : String(item.options || '').split(',').map((o) => o.trim()).filter(Boolean))
+            : [];
+
+        cleaned.push({
+            key: uniqueKey,
+            label,
+            type,
+            required: Boolean(item.required),
+            options
+        });
+    }
+
+    return cleaned;
+};
+
+const normalizeBusAssignments = (rawAssignments) => {
+    if (!Array.isArray(rawAssignments)) return [];
+    const seen = new Set();
+    const cleaned = [];
+
+    for (const item of rawAssignments) {
+        if (!item || typeof item !== 'object') continue;
+        const busId = item.busId ? String(item.busId).trim() : '';
+        const busNumber = item.busNumber ? String(item.busNumber).trim() : '';
+        if (!busId || !busNumber || seen.has(busId)) continue;
+        seen.add(busId);
+        cleaned.push({
+            busId,
+            busNumber,
+            dueDate: item.dueDate ? String(item.dueDate).trim() : ''
+        });
+    }
+
+    return cleaned;
+};
+
+const coerceAndValidateEntryValues = (fields, rawValues) => {
+    const src = rawValues && typeof rawValues === 'object' ? rawValues : {};
+    const sanitized = {};
+
+    for (const field of fields) {
+        const rawVal = src[field.key];
+        const isEmpty = rawVal === undefined || rawVal === null || String(rawVal).trim() === '';
+
+        if (field.required && isEmpty) {
+            return { error: `${field.label} is required` };
+        }
+
+        if (isEmpty) {
+            sanitized[field.key] = '';
+            continue;
+        }
+
+        if (field.type === 'number') {
+            const num = Number(rawVal);
+            if (!Number.isFinite(num)) {
+                return { error: `${field.label} must be a valid number` };
+            }
+            sanitized[field.key] = num;
+        } else {
+            sanitized[field.key] = String(rawVal).trim();
+        }
+    }
+
+    return { values: sanitized };
+};
+
 // @desc    Get all tax headers
 // @route   GET /api/tax-headers
 // @access  Private/Admin
 const getTaxHeaders = async (req, res) => {
     try {
-        const taxHeaders = await TaxHeader.find().sort({ createdAt: -1 });
+        const taxHeaders = await TaxHeader.find().select('-entries').sort({ createdAt: -1 });
         res.json(taxHeaders);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -17,7 +113,7 @@ const getTaxHeaders = async (req, res) => {
 // @access  Private/Admin
 const createTaxHeader = async (req, res) => {
     try {
-        const { taxName, description, defaultAmount, isActive } = req.body;
+        const { taxName, description, defaultAmount, isActive, fields, busAssignments } = req.body;
 
         if (!taxName || !taxName.trim()) {
             return res.status(400).json({ message: 'Tax name is required' });
@@ -35,7 +131,9 @@ const createTaxHeader = async (req, res) => {
             taxName: taxName.trim(),
             description: description?.trim() || '',
             defaultAmount: defaultAmount ? parseFloat(defaultAmount) : 0,
-            isActive: isActive !== undefined ? isActive : true
+            isActive: isActive !== undefined ? isActive : true,
+            fields: normalizeFields(fields),
+            busAssignments: normalizeBusAssignments(busAssignments)
         });
 
         const savedTaxHeader = await newTaxHeader.save();
@@ -57,7 +155,7 @@ const updateTaxHeader = async (req, res) => {
             return res.status(404).json({ message: 'Tax header not found' });
         }
 
-        const { taxName, description, defaultAmount, isActive } = req.body;
+        const { taxName, description, defaultAmount, isActive, fields, busAssignments } = req.body;
 
         if (taxName && taxName.trim() && taxName.trim() !== taxHeader.taxName) {
             const existingTaxHeader = await TaxHeader.findOne({ 
@@ -84,6 +182,14 @@ const updateTaxHeader = async (req, res) => {
             taxHeader.isActive = isActive;
         }
 
+        if (fields !== undefined) {
+            taxHeader.fields = normalizeFields(fields);
+        }
+
+        if (busAssignments !== undefined) {
+            taxHeader.busAssignments = normalizeBusAssignments(busAssignments);
+        }
+
         const updatedTaxHeader = await taxHeader.save();
         res.json(updatedTaxHeader);
     } catch (error) {
@@ -108,9 +214,123 @@ const deleteTaxHeader = async (req, res) => {
     }
 };
 
+// @desc    Get entries for a tax header
+// @route   GET /api/tax-headers/:id/entries
+// @access  Private/Admin
+const getTaxHeaderEntries = async (req, res) => {
+    try {
+        const taxHeader = await TaxHeader.findById(req.params.id).select('entries').lean();
+        if (!taxHeader) {
+            return res.status(404).json({ message: 'Tax header not found' });
+        }
+        const entries = Array.isArray(taxHeader.entries)
+            ? [...taxHeader.entries].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+            : [];
+        res.json(entries);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+// @desc    Create an entry for a tax header's dynamic form
+// @route   POST /api/tax-headers/:id/entries
+// @access  Private/Admin
+const createTaxHeaderEntry = async (req, res) => {
+    try {
+        const taxHeader = await TaxHeader.findById(req.params.id);
+        if (!taxHeader) {
+            return res.status(404).json({ message: 'Tax header not found' });
+        }
+
+        const fields = Array.isArray(taxHeader.fields) ? taxHeader.fields : [];
+        const rawBusNumber = req.body.busNumber ? String(req.body.busNumber).trim() : '';
+        if (fields.length === 0 && !rawBusNumber) {
+            return res.status(400).json({ message: 'This tax header has no configured form fields' });
+        }
+
+        const { error, values } = coerceAndValidateEntryValues(fields, req.body.values || req.body);
+        if (error) {
+            return res.status(400).json({ message: error });
+        }
+
+        taxHeader.entries.push({
+            busId: req.body.busId || null,
+            busNumber: rawBusNumber,
+            dueDate: req.body.dueDate ? String(req.body.dueDate).trim() : '',
+            values,
+            submittedBy: req.user?.name || req.user?.username || ''
+        });
+        await taxHeader.save();
+
+        const createdEntry = taxHeader.entries[taxHeader.entries.length - 1];
+        res.status(201).json(createdEntry);
+    } catch (error) {
+        res.status(400).json({ message: error.message });
+    }
+};
+
+// @desc    Update a submitted tax/due entry
+// @route   PUT /api/tax-headers/entries/:entryId
+// @access  Private/Admin
+const updateTaxHeaderEntry = async (req, res) => {
+    try {
+        const taxHeader = await TaxHeader.findOne({ 'entries._id': req.params.entryId });
+        if (!taxHeader) {
+            return res.status(404).json({ message: 'Entry not found' });
+        }
+
+        const entry = taxHeader.entries.id(req.params.entryId);
+        if (!entry) {
+            return res.status(404).json({ message: 'Entry not found' });
+        }
+
+        const fields = Array.isArray(taxHeader.fields) ? taxHeader.fields : [];
+        if (fields.length > 0) {
+            const { error, values } = coerceAndValidateEntryValues(fields, req.body.values || req.body);
+            if (error) {
+                return res.status(400).json({ message: error });
+            }
+            entry.values = values;
+        } else if (req.body.values && typeof req.body.values === 'object') {
+            entry.values = req.body.values;
+        }
+
+        if (req.body.busId !== undefined) entry.busId = req.body.busId || null;
+        if (req.body.busNumber !== undefined) entry.busNumber = req.body.busNumber ? String(req.body.busNumber).trim() : '';
+        if (req.body.dueDate !== undefined) entry.dueDate = req.body.dueDate ? String(req.body.dueDate).trim() : '';
+
+        await taxHeader.save();
+        res.json(entry);
+    } catch (error) {
+        res.status(400).json({ message: error.message });
+    }
+};
+
+// @desc    Delete a submitted tax/due entry
+// @route   DELETE /api/tax-headers/entries/:entryId
+// @access  Private/Admin
+const deleteTaxHeaderEntry = async (req, res) => {
+    try {
+        const taxHeader = await TaxHeader.findOne({ 'entries._id': req.params.entryId });
+        if (!taxHeader) {
+            return res.status(404).json({ message: 'Entry not found' });
+        }
+
+        taxHeader.entries.pull(req.params.entryId);
+        await taxHeader.save();
+        res.json({ message: 'Entry deleted successfully' });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
 module.exports = {
     getTaxHeaders,
     createTaxHeader,
     updateTaxHeader,
-    deleteTaxHeader
+    deleteTaxHeader,
+    getTaxHeaderEntries,
+    createTaxHeaderEntry,
+    updateTaxHeaderEntry,
+    deleteTaxHeaderEntry
 };

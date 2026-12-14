@@ -121,8 +121,34 @@ const BusManagement = () => {
         taxName: '',
         description: '',
         defaultAmount: '',
-        isActive: true
+        isActive: true,
+        fields: []
     });
+    const [selectedFormHeaderId, setSelectedFormHeaderId] = useState('');
+    const [dueFormValues, setDueFormValues] = useState({});
+    const [dueFormBusId, setDueFormBusId] = useState('');
+    const [dueFormDueDate, setDueFormDueDate] = useState('');
+    const [dueEntries, setDueEntries] = useState([]);
+    const [dueEntriesLoading, setDueEntriesLoading] = useState(false);
+    const [editingDueEntryId, setEditingDueEntryId] = useState(null);
+    const [dueFormSubmitting, setDueFormSubmitting] = useState(false);
+    const [dueFormFeedback, setDueFormFeedback] = useState({ text: '', type: '' });
+    const [taxesDuesSubTab, setTaxesDuesSubTab] = useState('forms'); // 'forms' | 'busWise'
+    const [selectedBusWiseId, setSelectedBusWiseId] = useState('');
+    const [busWiseSearch, setBusWiseSearch] = useState('');
+    const [busWiseFilterMode, setBusWiseFilterMode] = useState('all'); // 'all' | 'attached'
+    const [checkedBusWiseKeys, setCheckedBusWiseKeys] = useState([]);
+    const [assignSelectedFormDueDates, setAssignSelectedFormDueDates] = useState({}); // { [headerId]: '' }
+    const [assignSelectedFormFieldValues, setAssignSelectedFormFieldValues] = useState({}); // { [headerId]: { [fieldKey]: val } }
+    const [assignFormsSubmitting, setAssignFormsSubmitting] = useState(false);
+    const [assignFormsFeedback, setAssignFormsFeedback] = useState({ text: '', type: '' });
+    const [busWiseEntriesByHeader, setBusWiseEntriesByHeader] = useState({});
+    const [busWiseEntriesLoading, setBusWiseEntriesLoading] = useState(false);
+    const [busWiseDraftByHeader, setBusWiseDraftByHeader] = useState({});
+    const [busWiseSubmittingHeaderId, setBusWiseSubmittingHeaderId] = useState('');
+    const [isAttachFormsModalOpen, setIsAttachFormsModalOpen] = useState(false);
+    const [attachFormsBusSearch, setAttachFormsBusSearch] = useState('');
+    const [busFormsModalBusKey, setBusFormsModalBusKey] = useState('');
     
     // Taxes table state - tracks amount and endDate for each tax header on the selected bus
     const [taxValues, setTaxValues] = useState({}); // { taxHeaderName: { amount: '', endDate: '' } }
@@ -141,7 +167,7 @@ const BusManagement = () => {
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [activeTab, staffSubTab, selectedCampusFilter]);
+    }, [activeTab, staffSubTab, selectedCampusFilter, taxesDuesSubTab, busWiseFilterMode, busWiseSearch]);
 
     const fetchBuses = async () => {
         try {
@@ -299,7 +325,16 @@ const BusManagement = () => {
         try {
             const response = await apiFetch(`${API}/tax-headers`);
             const data = await response.json();
-            setTaxHeaders(Array.isArray(data) ? data : []);
+            const list = Array.isArray(data) ? data : [];
+            setTaxHeaders(list);
+            setSelectedFormHeaderId((prev) => {
+                const hasConfig = (h) => (Array.isArray(h.fields) && h.fields.length > 0) || (Array.isArray(h.busAssignments) && h.busAssignments.length > 0);
+                if (prev && list.some((h) => h._id === prev && hasConfig(h))) {
+                    return prev;
+                }
+                const firstConfigured = list.find(hasConfig);
+                return firstConfigured ? firstConfigured._id : '';
+            });
         } catch (error) {
             console.error('Error fetching tax headers:', error);
             setTaxHeaders([]);
@@ -307,6 +342,129 @@ const BusManagement = () => {
             setTaxHeadersLoading(false);
         }
     };
+
+    const fetchTaxDueEntries = async (headerId) => {
+        if (!headerId) {
+            setDueEntries([]);
+            return;
+        }
+        setDueEntriesLoading(true);
+        try {
+            const response = await apiFetch(`${API}/tax-headers/${headerId}/entries`);
+            const data = await response.json();
+            setDueEntries(response.ok && Array.isArray(data) ? data : []);
+        } catch (error) {
+            console.error('Error fetching tax/due entries:', error);
+            setDueEntries([]);
+        } finally {
+            setDueEntriesLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        if (activeTab === TABS.taxHeaders && selectedFormHeaderId) {
+            fetchTaxDueEntries(selectedFormHeaderId);
+        }
+    }, [activeTab, selectedFormHeaderId]);
+
+    const busWiseRegistry = React.useMemo(() => {
+        const busMap = new Map();
+
+        (Array.isArray(buses) ? buses : []).forEach((bus) => {
+            const key = String(bus._id || bus.busNumber || '');
+            if (!key) return;
+            busMap.set(key, {
+                busKey: key,
+                busId: bus._id || '',
+                busNumber: bus.busNumber || '',
+                busRecord: bus,
+                attachedForms: []
+            });
+        });
+
+        (Array.isArray(taxHeaders) ? taxHeaders : []).forEach((header) => {
+            const assignments = Array.isArray(header.busAssignments) ? header.busAssignments : [];
+            assignments.forEach((assignment) => {
+                const rawBusId = assignment.busId && typeof assignment.busId === 'object' ? assignment.busId._id : assignment.busId;
+                const matchedBus = buses.find(
+                    (b) => (rawBusId && String(b._id) === String(rawBusId)) || (assignment.busNumber && b.busNumber === assignment.busNumber)
+                );
+                const key = String(matchedBus?._id || rawBusId || assignment.busNumber || '');
+                if (!key) return;
+                if (!busMap.has(key)) {
+                    busMap.set(key, {
+                        busKey: key,
+                        busId: matchedBus?._id || rawBusId || '',
+                        busNumber: matchedBus?.busNumber || assignment.busNumber || '',
+                        busRecord: matchedBus || null,
+                        attachedForms: []
+                    });
+                }
+                const entry = busMap.get(key);
+                if (!entry.attachedForms.some((f) => String(f.header._id) === String(header._id))) {
+                    entry.attachedForms.push({ header, assignment });
+                }
+            });
+        });
+
+        return Array.from(busMap.values()).sort((a, b) =>
+            (a.busNumber || '').localeCompare(b.busNumber || '', undefined, { numeric: true })
+        );
+    }, [taxHeaders, buses]);
+
+    const busWiseAssignedCount = React.useMemo(
+        () => busWiseRegistry.filter((item) => item.attachedForms.length > 0).length,
+        [busWiseRegistry]
+    );
+
+    const activeBusWiseEntry = React.useMemo(() => {
+        if (busWiseRegistry.length === 0) return null;
+        return busWiseRegistry.find((item) => item.busKey === selectedBusWiseId) || busWiseRegistry[0];
+    }, [busWiseRegistry, selectedBusWiseId]);
+
+    const fetchBusWiseEntries = async (attachedForms) => {
+        if (!Array.isArray(attachedForms) || attachedForms.length === 0) {
+            setBusWiseEntriesByHeader({});
+            return;
+        }
+        setBusWiseEntriesLoading(true);
+        try {
+            const results = await Promise.all(
+                attachedForms.map(async ({ header }) => {
+                    const res = await apiFetch(`${API}/tax-headers/${header._id}/entries`);
+                    const data = await res.json().catch(() => []);
+                    return [header._id, res.ok && Array.isArray(data) ? data : []];
+                })
+            );
+            setBusWiseEntriesByHeader(Object.fromEntries(results));
+        } catch (error) {
+            console.error('Error fetching bus-wise tax entries:', error);
+            setBusWiseEntriesByHeader({});
+        } finally {
+            setBusWiseEntriesLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        if (busWiseRegistry.length === 0) {
+            if (selectedBusWiseId) setSelectedBusWiseId('');
+            return;
+        }
+        const exists = busWiseRegistry.some((item) => item.busKey === selectedBusWiseId);
+        if (!exists) {
+            setSelectedBusWiseId(busWiseRegistry[0].busKey);
+        }
+    }, [busWiseRegistry, selectedBusWiseId]);
+
+    useEffect(() => {
+        setBusWiseDraftByHeader({});
+    }, [selectedBusWiseId]);
+
+    useEffect(() => {
+        if (activeTab === TABS.taxHeaders && taxesDuesSubTab === 'busWise' && activeBusWiseEntry) {
+            fetchBusWiseEntries(activeBusWiseEntry.attachedForms);
+        }
+    }, [activeTab, taxesDuesSubTab, activeBusWiseEntry?.busKey, taxHeaders]);
 
     useEffect(() => {
         fetchBuses();
@@ -693,11 +851,27 @@ const BusManagement = () => {
     const handleOpenTaxHeaderModal = (taxHeader = null) => {
         if (taxHeader) {
             setEditingTaxHeaderId(taxHeader._id);
+            setSelectedFormHeaderId(taxHeader._id);
+            setDueFormValues({});
+            setDueFormBusId('');
+            setDueFormDueDate('');
+            setEditingDueEntryId(null);
+            setDueFormFeedback({ text: '', type: '' });
+            fetchTaxDueEntries(taxHeader._id);
             setNewTaxHeader({
                 taxName: taxHeader.taxName,
                 description: taxHeader.description || '',
                 defaultAmount: taxHeader.defaultAmount || '',
-                isActive: taxHeader.isActive
+                isActive: taxHeader.isActive,
+                fields: Array.isArray(taxHeader.fields)
+                    ? taxHeader.fields.map((f) => ({
+                        key: f.key || '',
+                        label: f.label || '',
+                        type: f.type || 'text',
+                        required: Boolean(f.required),
+                        optionsText: Array.isArray(f.options) ? f.options.join(', ') : ''
+                    }))
+                    : []
             });
         } else {
             setEditingTaxHeaderId(null);
@@ -705,7 +879,8 @@ const BusManagement = () => {
                 taxName: '',
                 description: '',
                 defaultAmount: '',
-                isActive: true
+                isActive: true,
+                fields: []
             });
         }
         setIsTaxHeaderModalOpen(true);
@@ -714,12 +889,42 @@ const BusManagement = () => {
     const handleCloseTaxHeaderModal = () => {
         setIsTaxHeaderModalOpen(false);
         setEditingTaxHeaderId(null);
+        setDueFormValues({});
+        setDueFormBusId('');
+        setDueFormDueDate('');
+        setEditingDueEntryId(null);
+        setDueFormFeedback({ text: '', type: '' });
         setNewTaxHeader({
             taxName: '',
             description: '',
             defaultAmount: '',
-            isActive: true
+            isActive: true,
+            fields: []
         });
+    };
+
+    const handleAddBuilderField = () => {
+        setNewTaxHeader((prev) => ({
+            ...prev,
+            fields: [
+                ...(prev.fields || []),
+                { key: '', label: '', type: 'text', required: false, optionsText: '' }
+            ]
+        }));
+    };
+
+    const handleUpdateBuilderField = (idx, patch) => {
+        setNewTaxHeader((prev) => ({
+            ...prev,
+            fields: (prev.fields || []).map((field, i) => (i === idx ? { ...field, ...patch } : field))
+        }));
+    };
+
+    const handleRemoveBuilderField = (idx) => {
+        setNewTaxHeader((prev) => ({
+            ...prev,
+            fields: (prev.fields || []).filter((_, i) => i !== idx)
+        }));
     };
 
     const handleAddOrUpdateTaxHeader = async () => {
@@ -728,6 +933,18 @@ const BusManagement = () => {
             return;
         }
 
+        const preparedFields = (newTaxHeader.fields || [])
+            .map((f) => ({
+                key: f.key || undefined,
+                label: (f.label || '').trim(),
+                type: f.type || 'text',
+                required: Boolean(f.required),
+                options: f.type === 'select'
+                    ? String(f.optionsText || '').split(',').map((o) => o.trim()).filter(Boolean)
+                    : []
+            }))
+            .filter((f) => f.label);
+
         try {
             const url = editingTaxHeaderId
                 ? `${API}/tax-headers/${editingTaxHeaderId}`
@@ -735,22 +952,35 @@ const BusManagement = () => {
 
             const method = editingTaxHeaderId ? 'PUT' : 'POST';
 
+            const payload = {
+                taxName: newTaxHeader.taxName.trim(),
+                description: newTaxHeader.description.trim(),
+                defaultAmount: newTaxHeader.defaultAmount ? parseFloat(newTaxHeader.defaultAmount) : 0,
+                isActive: newTaxHeader.isActive,
+                fields: preparedFields
+            };
+
             const response = await apiFetch(url, {
                 method: method,
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    taxName: newTaxHeader.taxName.trim(),
-                    description: newTaxHeader.description.trim(),
-                    defaultAmount: newTaxHeader.defaultAmount ? parseFloat(newTaxHeader.defaultAmount) : 0,
-                    isActive: newTaxHeader.isActive
-                })
+                body: JSON.stringify(payload)
             });
 
             if (response.ok) {
-                fetchTaxHeaders();
+                const savedHeader = await response.json();
+                await fetchTaxHeaders();
+                const hasConfig = savedHeader?._id && ((Array.isArray(savedHeader.fields) && savedHeader.fields.length > 0) || (Array.isArray(savedHeader.busAssignments) && savedHeader.busAssignments.length > 0));
+                if (hasConfig) {
+                    setSelectedFormHeaderId(savedHeader._id);
+                    setDueFormValues({});
+                    setDueFormBusId('');
+                    setDueFormDueDate('');
+                    setEditingDueEntryId(null);
+                }
                 handleCloseTaxHeaderModal();
             } else {
-                alert(`Failed to ${editingTaxHeaderId ? 'update' : 'add'} tax header`);
+                const errJson = await response.json().catch(() => ({}));
+                alert(errJson.message || `Failed to ${editingTaxHeaderId ? 'update' : 'add'} tax header`);
             }
         } catch (error) {
             console.error(`Error ${editingTaxHeaderId ? 'updating' : 'adding'} tax header:`, error);
@@ -767,6 +997,13 @@ const BusManagement = () => {
             });
 
             if (response.ok) {
+                if (selectedFormHeaderId === id) {
+                    setSelectedFormHeaderId('');
+                    setDueFormValues({});
+                    setDueFormBusId('');
+                    setDueFormDueDate('');
+                    setDueEntries([]);
+                }
                 fetchTaxHeaders();
             } else {
                 alert('Failed to delete tax header');
@@ -775,6 +1012,351 @@ const BusManagement = () => {
             console.error('Error deleting tax header:', error);
             alert('Error deleting tax header');
         }
+    };
+
+    const handleSubmitDueEntry = async (header) => {
+        if (!header?._id) return;
+        const assignedList = Array.isArray(header.busAssignments) ? header.busAssignments : [];
+        const selectedAssigned = assignedList.find((b) => String(b.busId) === String(dueFormBusId));
+        if (assignedList.length > 0 && !selectedAssigned) {
+            setDueFormFeedback({ text: 'Please select a bus.', type: 'error' });
+            return;
+        }
+        setDueFormFeedback({ text: '', type: '' });
+        setDueFormSubmitting(true);
+        try {
+            const url = editingDueEntryId
+                ? `${API}/tax-headers/entries/${editingDueEntryId}`
+                : `${API}/tax-headers/${header._id}/entries`;
+            const method = editingDueEntryId ? 'PUT' : 'POST';
+
+            const res = await apiFetch(url, {
+                method,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    busId: selectedAssigned?.busId || null,
+                    busNumber: selectedAssigned?.busNumber || '',
+                    dueDate: dueFormDueDate || selectedAssigned?.dueDate || '',
+                    values: dueFormValues
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) {
+                setDueFormValues({});
+                setDueFormBusId('');
+                setDueFormDueDate('');
+                setEditingDueEntryId(null);
+                setDueFormFeedback({
+                    text: editingDueEntryId ? 'Entry updated successfully.' : 'Entry saved successfully.',
+                    type: 'success'
+                });
+                await fetchTaxDueEntries(header._id);
+            } else {
+                setDueFormFeedback({ text: data.message || 'Failed to save entry.', type: 'error' });
+            }
+        } catch (error) {
+            console.error('Error saving tax/due entry:', error);
+            setDueFormFeedback({ text: 'Error saving entry.', type: 'error' });
+        } finally {
+            setDueFormSubmitting(false);
+        }
+    };
+
+    const handleEditDueEntry = (entry) => {
+        setEditingDueEntryId(entry._id);
+        setDueFormValues({ ...(entry.values || {}) });
+        setDueFormBusId(entry.busId ? String(entry.busId) : '');
+        setDueFormDueDate(entry.dueDate || '');
+        setDueFormFeedback({ text: '', type: '' });
+    };
+
+    const handleDeleteDueEntry = async (entryId, headerId) => {
+        if (!window.confirm('Are you sure you want to delete this entry?')) return;
+        try {
+            const res = await apiFetch(`${API}/tax-headers/entries/${entryId}`, { method: 'DELETE' });
+            if (res.ok) {
+                if (editingDueEntryId === entryId) {
+                    setEditingDueEntryId(null);
+                    setDueFormValues({});
+                }
+                await fetchTaxDueEntries(headerId);
+            } else {
+                alert('Failed to delete entry');
+            }
+        } catch (error) {
+            console.error('Error deleting entry:', error);
+            alert('Error deleting entry');
+        }
+    };
+
+    const updateBusWiseDraft = (headerId, updater) => {
+        setBusWiseDraftByHeader((prev) => {
+            const current = prev[headerId] || { values: {}, dueDate: undefined, editingEntryId: null, feedback: { text: '', type: '' } };
+            const next = typeof updater === 'function' ? updater(current) : { ...current, ...updater };
+            return { ...prev, [headerId]: next };
+        });
+    };
+
+    const refreshHeaderEntriesEverywhere = async (headerId) => {
+        try {
+            const res = await apiFetch(`${API}/tax-headers/${headerId}/entries`);
+            const data = await res.json().catch(() => []);
+            const entries = res.ok && Array.isArray(data) ? data : [];
+            setBusWiseEntriesByHeader((prev) => ({ ...prev, [headerId]: entries }));
+            if (selectedFormHeaderId === headerId) {
+                setDueEntries(entries);
+            }
+        } catch (error) {
+            console.error('Error refreshing header entries:', error);
+        }
+    };
+
+    const handleSubmitBusWiseEntry = async (header, assignment, busItem) => {
+        if (!header?._id || !busItem) return;
+        const draft = busWiseDraftByHeader[header._id] || {};
+        const effectiveDueDate = draft.dueDate !== undefined ? draft.dueDate : (assignment?.dueDate || '');
+        updateBusWiseDraft(header._id, { feedback: { text: '', type: '' } });
+        setBusWiseSubmittingHeaderId(header._id);
+        try {
+            const url = draft.editingEntryId
+                ? `${API}/tax-headers/entries/${draft.editingEntryId}`
+                : `${API}/tax-headers/${header._id}/entries`;
+            const method = draft.editingEntryId ? 'PUT' : 'POST';
+            const res = await apiFetch(url, {
+                method,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    busId: busItem.busId || null,
+                    busNumber: busItem.busNumber || '',
+                    dueDate: effectiveDueDate,
+                    values: draft.values || {}
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) {
+                updateBusWiseDraft(header._id, {
+                    values: {},
+                    dueDate: undefined,
+                    editingEntryId: null,
+                    feedback: {
+                        text: draft.editingEntryId ? 'Entry updated successfully.' : 'Entry saved successfully.',
+                        type: 'success'
+                    }
+                });
+                await refreshHeaderEntriesEverywhere(header._id);
+            } else {
+                updateBusWiseDraft(header._id, {
+                    feedback: { text: data.message || 'Failed to save entry.', type: 'error' }
+                });
+            }
+        } catch (error) {
+            console.error('Error saving bus-wise tax entry:', error);
+            updateBusWiseDraft(header._id, {
+                feedback: { text: 'Error saving entry.', type: 'error' }
+            });
+        } finally {
+            setBusWiseSubmittingHeaderId('');
+        }
+    };
+
+    const handleEditBusWiseEntry = (headerId, entry) => {
+        updateBusWiseDraft(headerId, {
+            editingEntryId: entry._id,
+            values: { ...(entry.values || {}) },
+            dueDate: entry.dueDate || '',
+            feedback: { text: '', type: '' }
+        });
+    };
+
+    const handleDeleteBusWiseEntry = async (headerId, entryId) => {
+        if (!window.confirm('Are you sure you want to delete this entry?')) return;
+        try {
+            const res = await apiFetch(`${API}/tax-headers/entries/${entryId}`, { method: 'DELETE' });
+            if (res.ok) {
+                if (busWiseDraftByHeader[headerId]?.editingEntryId === entryId) {
+                    updateBusWiseDraft(headerId, { editingEntryId: null, values: {}, dueDate: undefined });
+                }
+                await refreshHeaderEntriesEverywhere(headerId);
+            } else {
+                alert('Failed to delete entry');
+            }
+        } catch (error) {
+            console.error('Error deleting bus-wise entry:', error);
+            alert('Error deleting entry');
+        }
+    };
+
+    const handleToggleBusWiseCheck = (busKey) => {
+        setCheckedBusWiseKeys((prev) =>
+            prev.includes(busKey) ? prev.filter((k) => k !== busKey) : [...prev, busKey]
+        );
+    };
+
+    const handleApplyFormsToBuses = async (targetBuses) => {
+        const selectedHeaderIds = Object.keys(assignSelectedFormDueDates);
+        if (targetBuses.length === 0) {
+            setAssignFormsFeedback({ text: 'Please select at least one bus on the left.', type: 'error' });
+            return;
+        }
+        if (selectedHeaderIds.length === 0) {
+            setAssignFormsFeedback({ text: 'Please select at least one form to apply.', type: 'error' });
+            return;
+        }
+
+        setAssignFormsSubmitting(true);
+        setAssignFormsFeedback({ text: '', type: '' });
+        try {
+            const updates = selectedHeaderIds.map(async (headerId) => {
+                const header = taxHeaders.find((h) => String(h._id) === String(headerId));
+                if (!header) return;
+                const dueDateToSet = assignSelectedFormDueDates[headerId] || '';
+                const existingMap = new Map(
+                    (Array.isArray(header.busAssignments) ? header.busAssignments : []).map((a) => [
+                        String(a.busId && typeof a.busId === 'object' ? a.busId._id : a.busId),
+                        {
+                            busId: String(a.busId && typeof a.busId === 'object' ? a.busId._id : a.busId),
+                            busNumber: a.busNumber,
+                            dueDate: a.dueDate || ''
+                        }
+                    ])
+                );
+
+                targetBuses.forEach((busItem) => {
+                    const bId = String(busItem.busId || busItem.busKey);
+                    if (!bId || !busItem.busNumber) return;
+                    const existing = existingMap.get(bId);
+                    existingMap.set(bId, {
+                        busId: bId,
+                        busNumber: busItem.busNumber,
+                        dueDate: dueDateToSet || existing?.dueDate || ''
+                    });
+                });
+
+                const res = await apiFetch(`${API}/tax-headers/${header._id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        busAssignments: Array.from(existingMap.values())
+                    })
+                });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    throw new Error(err.message || `Failed to apply ${header.taxName}`);
+                }
+
+                const fieldValues = assignSelectedFormFieldValues[header._id] || {};
+                const hasFilledValues = Object.values(fieldValues).some(
+                    (v) => v !== undefined && v !== null && String(v).trim() !== ''
+                );
+                if (hasFilledValues) {
+                    await Promise.all(
+                        targetBuses.map(async (busItem) => {
+                            const entryRes = await apiFetch(`${API}/tax-headers/${header._id}/entries`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    busId: busItem.busId || busItem.busKey || null,
+                                    busNumber: busItem.busNumber || '',
+                                    dueDate: '',
+                                    values: fieldValues
+                                })
+                            });
+                            if (!entryRes.ok) {
+                                const err = await entryRes.json().catch(() => ({}));
+                                throw new Error(err.message || `Failed to save ${header.taxName} fields`);
+                            }
+                        })
+                    );
+                }
+            });
+
+            await Promise.all(updates);
+            await fetchTaxHeaders();
+            setAssignSelectedFormDueDates({});
+            setAssignSelectedFormFieldValues({});
+            setCheckedBusWiseKeys([]);
+            setAssignFormsFeedback({
+                text: `Applied ${selectedHeaderIds.length} form(s) to ${targetBuses.length} bus(es).`,
+                type: 'success'
+            });
+        } catch (error) {
+            console.error('Error applying forms to buses:', error);
+            setAssignFormsFeedback({ text: error.message || 'Failed to apply forms.', type: 'error' });
+        } finally {
+            setAssignFormsSubmitting(false);
+        }
+    };
+
+    const handleDetachFormFromBus = async (header, busItem) => {
+        if (!header?._id || !busItem) return;
+        try {
+            const nextAssignments = (Array.isArray(header.busAssignments) ? header.busAssignments : [])
+                .filter((a) => {
+                    const aId = String(a.busId && typeof a.busId === 'object' ? a.busId._id : a.busId);
+                    return aId !== String(busItem.busId) && a.busNumber !== busItem.busNumber;
+                })
+                .map((a) => ({
+                    busId: String(a.busId && typeof a.busId === 'object' ? a.busId._id : a.busId),
+                    busNumber: a.busNumber,
+                    dueDate: a.dueDate || ''
+                }));
+
+            const res = await apiFetch(`${API}/tax-headers/${header._id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ busAssignments: nextAssignments })
+            });
+            if (res.ok) {
+                await fetchTaxHeaders();
+            } else {
+                const err = await res.json().catch(() => ({}));
+                alert(err.message || 'Failed to remove form from bus');
+            }
+        } catch (error) {
+            console.error('Error removing form from bus:', error);
+            alert('Error removing form from bus');
+        }
+    };
+
+    const renderTaxFieldInput = (field, val, onChangeValue) => {
+        if (field.type === 'textarea') {
+            return (
+                <textarea
+                    rows="2"
+                    required={field.required}
+                    value={val}
+                    onChange={(e) => onChangeValue(e.target.value)}
+                    placeholder={`Enter ${field.label}`}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none resize-none"
+                />
+            );
+        }
+        if (field.type === 'select') {
+            return (
+                <select
+                    required={field.required}
+                    value={val}
+                    onChange={(e) => onChangeValue(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                >
+                    <option value="">Select {field.label}</option>
+                    {(field.options || []).map((opt) => (
+                        <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                </select>
+            );
+        }
+        return (
+            <input
+                type={field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}
+                step={field.type === 'number' ? 'any' : undefined}
+                required={field.required}
+                value={val}
+                onChange={(e) => onChangeValue(e.target.value)}
+                placeholder={`Enter ${field.label}`}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+            />
+        );
     };
 
     const getPaginatedData = (dataArray) => {
@@ -862,62 +1444,52 @@ const BusManagement = () => {
                             </select>
                         </div>
                     )}
-                    <div className="hidden md:flex gap-2">
-                        {activeTab === TABS.otherVehicles ? (
-                            <button
-                                onClick={() => { setIsOtherVehicleMode(true); setFormData(f => ({ ...f, type: 'Car' })); setIsModalOpen(true); }}
-                                className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center group cursor-pointer"
-                            >
-                                <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
-                                Add New Vehicle
-                            </button>
-                        ) : (
-                            <button
-                                onClick={() => { setIsOtherVehicleMode(false); setIsModalOpen(true); }}
-                                className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center group cursor-pointer"
-                            >
-                                <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
-                                Add New Bus
-                            </button>
-                        )}
-                        <button
-                            onClick={() => handleOpenTaxHeaderModal()}
-                            className="bg-purple-600 hover:bg-purple-700 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center group cursor-pointer"
-                        >
-                            <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
-                            Add Tax Header
-                        </button>
-                    </div>
+                    {activeTab !== TABS.taxHeaders && (
+                        <div className="hidden md:flex gap-2">
+                            {activeTab === TABS.otherVehicles ? (
+                                <button
+                                    onClick={() => { setIsOtherVehicleMode(true); setFormData(f => ({ ...f, type: 'Car' })); setIsModalOpen(true); }}
+                                    className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center group cursor-pointer"
+                                >
+                                    <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
+                                    Add New Vehicle
+                                </button>
+                            ) : (
+                                <button
+                                    onClick={() => { setIsOtherVehicleMode(false); setIsModalOpen(true); }}
+                                    className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center group cursor-pointer"
+                                >
+                                    <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
+                                    Add New Bus
+                                </button>
+                            )}
+                        </div>
+                    )}
                 </div>
             </div>
 
             {/* Mobile Action Buttons (Shown by default below search bar) */}
-            <div className="grid grid-cols-2 gap-2 w-full md:hidden mb-3">
-                {activeTab === TABS.otherVehicles ? (
-                    <button
-                        onClick={() => { setIsOtherVehicleMode(true); setFormData(f => ({ ...f, type: 'Car' })); setIsModalOpen(true); }}
-                        className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3 py-2 rounded-xl text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
-                    >
-                        <Plus size={14} className="shrink-0" />
-                        <span className="truncate">Add Vehicle</span>
-                    </button>
-                ) : (
-                    <button
-                        onClick={() => { setIsOtherVehicleMode(false); setIsModalOpen(true); }}
-                        className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3 py-2 rounded-xl text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
-                    >
-                        <Plus size={14} className="shrink-0" />
-                        <span className="truncate">Add Bus</span>
-                    </button>
-                )}
-                <button
-                    onClick={() => handleOpenTaxHeaderModal()}
-                    className="bg-purple-600 hover:bg-purple-700 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
-                >
-                    <Plus size={14} className="shrink-0" />
-                    <span className="truncate">Add Tax Header</span>
-                </button>
-            </div>
+            {activeTab !== TABS.taxHeaders && (
+                <div className="grid grid-cols-1 gap-2 w-full md:hidden mb-3">
+                    {activeTab === TABS.otherVehicles ? (
+                        <button
+                            onClick={() => { setIsOtherVehicleMode(true); setFormData(f => ({ ...f, type: 'Car' })); setIsModalOpen(true); }}
+                            className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3 py-2 rounded-xl text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                        >
+                            <Plus size={14} className="shrink-0" />
+                            <span className="truncate">Add Vehicle</span>
+                        </button>
+                    ) : (
+                        <button
+                            onClick={() => { setIsOtherVehicleMode(false); setIsModalOpen(true); }}
+                            className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3 py-2 rounded-xl text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                        >
+                            <Plus size={14} className="shrink-0" />
+                            <span className="truncate">Add Bus</span>
+                        </button>
+                    )}
+                </div>
+            )}
 
             {/* Mobile 3-Tab Switcher + 3-Dot Menu Dropdown */}
             <div className="block md:hidden mb-4 relative" ref={mobileMenuRef}>
@@ -1010,7 +1582,7 @@ const BusManagement = () => {
                             }`}
                         >
                             <FileText size={14} className="shrink-0" />
-                            <span>Tax Headers</span>
+                            <span>Taxes & Dues</span>
                         </button>
 
                         {allowedCampuses.length > 1 && (
@@ -1080,7 +1652,7 @@ const BusManagement = () => {
                     onClick={() => setActiveTab(TABS.taxHeaders)}
                     className={`px-3 py-1.5 rounded-t-lg text-xs font-medium transition-colors flex items-center whitespace-nowrap ${activeTab === TABS.taxHeaders ? 'bg-white border border-b-0 border-gray-200 text-blue-700 shadow-sm -mb-px' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'}`}
                 >
-                    Tax Headers
+                    Taxes & Dues
                 </button>
             </div>
 
@@ -1358,74 +1930,318 @@ const BusManagement = () => {
             )}
 
             {activeTab === TABS.taxHeaders && (
-                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden mb-6">
-                    <div className="px-3 py-2.5 border-b border-slate-100 bg-slate-50/50">
-                        <h3 className="text-sm font-semibold text-slate-800">Tax Headers Management</h3>
-                        <p className="text-xs text-slate-500 mt-0.5">Create and manage reusable tax headers that can be applied to buses.</p>
+                <div className="space-y-4 mb-6">
+                    {/* Sub-tabs inside Taxes & Dues */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="bg-white p-1 rounded-xl border border-slate-200 inline-flex items-center gap-1 shadow-xs">
+                            <button
+                                type="button"
+                                onClick={() => setTaxesDuesSubTab('forms')}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                                    taxesDuesSubTab === 'forms'
+                                        ? 'bg-[var(--primary)] text-white shadow-xs'
+                                        : 'text-slate-600 hover:bg-slate-50'
+                                }`}
+                            >
+                                All Forms ({taxHeaders.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setTaxesDuesSubTab('busWise')}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                                    taxesDuesSubTab === 'busWise'
+                                        ? 'bg-[var(--primary)] text-white shadow-xs'
+                                        : 'text-slate-600 hover:bg-slate-50'
+                                }`}
+                            >
+                                Selected Buses & Attached Forms ({busWiseRegistry.length})
+                            </button>
+                        </div>
                     </div>
-                    {taxHeadersLoading ? (
-                        <div className="py-12">
-                            <Loader text="Loading tax headers..." />
+
+                    {taxesDuesSubTab === 'forms' && (
+                        <div className="space-y-5">
+                    <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                        <div className="px-3 py-2.5 border-b border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                                <h3 className="text-sm font-semibold text-slate-800">Tax Headers Management</h3>
+                                <p className="text-xs text-slate-500 mt-0.5">Create and manage reusable tax headers that can be applied to buses.</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => handleOpenTaxHeaderModal()}
+                                className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center self-start sm:self-auto group cursor-pointer shrink-0"
+                            >
+                                <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
+                                Add Taxes & Dues
+                            </button>
                         </div>
-                    ) : taxHeaders.length === 0 ? (
-                        <div className="p-12 text-center text-slate-500">
-                            No tax headers created yet. Click "Add Tax Header" to create one.
-                        </div>
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left border-collapse">
-                                <thead>
-                                    <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider">
-                                        <th className="px-3 py-2">Tax Name</th>
-                                        <th className="px-3 py-2">Description</th>
-                                        <th className="px-3 py-2">Default Amount</th>
-                                        <th className="px-3 py-2">Status</th>
-                                        <th className="px-3 py-2 text-right">Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                {getPaginatedData(taxHeaders).map((header) => (
-                                        <tr key={header._id} className="hover:bg-blue-50/30 transition-colors">
-                                            <td className="px-3 py-2">
-                                                <p className="font-bold text-slate-800 text-sm">{header.taxName}</p>
-                                            </td>
-                                            <td className="px-3 py-2 text-xs text-slate-600">
-                                                {header.description || <span className="text-slate-400 italic text-xs">--</span>}
-                                            </td>
-                                            <td className="px-3 py-2 text-xs text-slate-600 font-medium">
-                                                ₹{parseFloat(header.defaultAmount || 0).toFixed(2)}
-                                            </td>
-                                            <td className="px-3 py-2">
-                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex w-fit items-center ${header.isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-red-50 text-red-700 border-red-100'}`}>
-                                                    <span className={`inline-block w-1.5 h-1.5 rounded-full mr-1.5 ${header.isActive ? 'bg-emerald-500' : 'bg-red-500'}`}></span>
-                                                    {header.isActive ? 'Active' : 'Inactive'}
-                                                </span>
-                                            </td>
-                                            <td className="px-3 py-2 text-right">
-                                                <div className="flex items-center justify-end gap-1">
-                                                    <button
-                                                        onClick={() => handleOpenTaxHeaderModal(header)}
-                                                        className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all"
-                                                        title="Edit Tax Header"
-                                                    >
-                                                        <Edit size={16} />
-                                                    </button>
-                                                    <button
-                                                        onClick={() => handleDeleteTaxHeader(header._id)}
-                                                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-all"
-                                                        title="Delete Tax Header"
-                                                    >
-                                                        <Trash2 size={16} />
-                                                    </button>
-                                                </div>
-                                            </td>
+                        {taxHeadersLoading ? (
+                            <div className="py-12">
+                                <Loader text="Loading tax headers..." />
+                            </div>
+                        ) : taxHeaders.length === 0 ? (
+                            <div className="p-12 text-center text-slate-500">
+                                No tax headers created yet. Click "Add Tax Header" to create one.
+                            </div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse">
+                                    <thead>
+                                        <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider">
+                                            <th className="px-3 py-2">Tax Name</th>
+                                            <th className="px-3 py-2">Description</th>
+                                            <th className="px-3 py-2">Form Fields</th>
+                                            <th className="px-3 py-2">Status</th>
+                                            <th className="px-3 py-2 text-right">Actions</th>
                                         </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                            {renderPagination(taxHeaders.length)}
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                    {getPaginatedData(taxHeaders).map((header) => {
+                                        const headerFields = Array.isArray(header.fields) ? header.fields : [];
+                                        return (
+                                            <tr key={header._id} className="hover:bg-blue-50/30 transition-colors">
+                                                <td className="px-3 py-2">
+                                                    <p className="font-bold text-slate-800 text-sm">{header.taxName}</p>
+                                                </td>
+                                                <td className="px-3 py-2 text-xs text-slate-600">
+                                                    {header.description || <span className="text-slate-400 italic text-xs">--</span>}
+                                                </td>
+                                                <td className="px-3 py-2">
+                                                    {headerFields.length > 0 ? (
+                                                        <div className="flex flex-wrap gap-1">
+                                                            {headerFields.map((f) => (
+                                                                <span
+                                                                    key={f.key || f.label}
+                                                                    className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold"
+                                                                >
+                                                                    {f.label} <span className="text-slate-400 font-normal">({f.type})</span>
+                                                                </span>
+                                                            ))}
+                                                        </div>
+                                                    ) : (
+                                                        <span className="text-slate-400 italic text-xs">No custom fields</span>
+                                                    )}
+                                                </td>
+                                                <td className="px-3 py-2">
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex w-fit items-center ${header.isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-red-50 text-red-700 border-red-100'}`}>
+                                                        <span className={`inline-block w-1.5 h-1.5 rounded-full mr-1.5 ${header.isActive ? 'bg-emerald-500' : 'bg-red-500'}`}></span>
+                                                        {header.isActive ? 'Active' : 'Inactive'}
+                                                    </span>
+                                                </td>
+                                                <td className="px-3 py-2 text-right">
+                                                    <div className="flex items-center justify-end gap-1">
+                                                        <button
+                                                            onClick={() => handleOpenTaxHeaderModal(header)}
+                                                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all"
+                                                            title="Edit Tax Header"
+                                                        >
+                                                            <Edit size={16} />
+                                                        </button>
+                                                        <button
+                                                            onClick={() => handleDeleteTaxHeader(header._id)}
+                                                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-all"
+                                                            title="Delete Tax Header"
+                                                        >
+                                                            <Trash2 size={16} />
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                    </tbody>
+                                </table>
+                                {renderPagination(taxHeaders.length)}
+                            </div>
+                        )}
+                    </div>
                         </div>
                     )}
+
+                    {taxesDuesSubTab === 'busWise' && (() => {
+                        const filteredBusesList = busWiseRegistry.filter((item) => {
+                            if (busWiseFilterMode === 'attached' && item.attachedForms.length === 0) return false;
+                            const q = busWiseSearch.toLowerCase();
+                            if (!q) return true;
+                            return (
+                                (item.busNumber || '').toLowerCase().includes(q) ||
+                                (item.busRecord?.routeId?.routeName || '').toLowerCase().includes(q) ||
+                                (item.busRecord?.campus?.name || '').toLowerCase().includes(q) ||
+                                item.attachedForms.some(({ header }) => (header.taxName || '').toLowerCase().includes(q))
+                            );
+                        });
+
+                        return (
+                            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                                <div className="px-3 py-2.5 border-b border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                    <div>
+                                        <h3 className="text-sm font-semibold text-slate-800">Selected Buses & Attached Forms</h3>
+                                        <p className="text-xs text-slate-500 mt-0.5">
+                                            View all buses and manage the forms attached to each bus.
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setAttachFormsBusSearch('');
+                                            setAssignFormsFeedback({ text: '', type: '' });
+                                            setIsAttachFormsModalOpen(true);
+                                        }}
+                                        className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center self-start sm:self-auto group cursor-pointer shrink-0"
+                                    >
+                                        <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
+                                        Attach Forms
+                                    </button>
+                                </div>
+
+                                <div className="px-3 py-2.5 border-b border-slate-100 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                    <div className="relative w-full sm:w-72">
+                                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                        <input
+                                            type="text"
+                                            value={busWiseSearch}
+                                            onChange={(e) => setBusWiseSearch(e.target.value)}
+                                            placeholder="Search bus number, route, form..."
+                                            className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-[var(--primary)] focus:bg-white"
+                                        />
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => setBusWiseFilterMode('all')}
+                                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                                                busWiseFilterMode === 'all'
+                                                    ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            All Buses ({busWiseRegistry.length})
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setBusWiseFilterMode('attached')}
+                                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                                                busWiseFilterMode === 'attached'
+                                                    ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            With Forms ({busWiseAssignedCount})
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {busWiseRegistry.length === 0 ? (
+                                    <div className="p-12 text-center text-slate-500 text-xs">
+                                        No buses found.
+                                    </div>
+                                ) : filteredBusesList.length === 0 ? (
+                                    <div className="p-12 text-center text-slate-500 text-xs">
+                                        No buses match the current search or filter.
+                                    </div>
+                                ) : (
+                                    <div className="overflow-x-auto">
+                                        <table className="w-full text-left border-collapse">
+                                            <thead>
+                                                <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider">
+                                                    <th className="px-3 py-2">Bus Number</th>
+                                                    <th className="px-3 py-2">Route / Campus</th>
+                                                    <th className="px-3 py-2">Attached Forms & Due Dates</th>
+                                                    <th className="px-3 py-2">Forms Count</th>
+                                                    <th className="px-3 py-2 text-right">Actions</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {getPaginatedData(filteredBusesList).map((busItem) => (
+                                                    <tr key={busItem.busKey} className="hover:bg-blue-50/30 transition-colors">
+                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                            <div className="flex items-center gap-2">
+                                                                <Bus size={14} className="text-[var(--primary)] shrink-0" />
+                                                                <span className="font-bold text-slate-800 text-sm">{busItem.busNumber}</span>
+                                                            </div>
+                                                        </td>
+                                                        <td className="px-3 py-2 text-xs text-slate-600">
+                                                            {[busItem.busRecord?.routeId?.routeName, busItem.busRecord?.campus?.name].filter(Boolean).join(' • ') || (
+                                                                <span className="text-slate-400 italic text-xs">--</span>
+                                                            )}
+                                                        </td>
+                                                        <td className="px-3 py-2">
+                                                            {busItem.attachedForms.length > 0 ? (
+                                                                <div className="flex flex-wrap gap-1.5 max-w-md">
+                                                                    {busItem.attachedForms.map(({ header, assignment }) => (
+                                                                        <span
+                                                                            key={header._id}
+                                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-semibold whitespace-nowrap"
+                                                                        >
+                                                                            <span>
+                                                                                {header.taxName}
+                                                                                {assignment.dueDate ? ` • ${assignment.dueDate}` : ''}
+                                                                            </span>
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => handleDetachFormFromBus(header, busItem)}
+                                                                                className="text-blue-400 hover:text-red-600 cursor-pointer"
+                                                                                title={`Remove ${header.taxName} from ${busItem.busNumber}`}
+                                                                            >
+                                                                                <X size={11} />
+                                                                            </button>
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                            ) : (
+                                                                <span className="text-slate-400 italic text-xs">--</span>
+                                                            )}
+                                                        </td>
+                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                                busItem.attachedForms.length > 0
+                                                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                                            }`}>
+                                                                {busItem.attachedForms.length} {busItem.attachedForms.length === 1 ? 'Form' : 'Forms'}
+                                                            </span>
+                                                        </td>
+                                                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                                                            <div className="flex items-center justify-end gap-1.5">
+                                                                {busItem.attachedForms.length > 0 && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setSelectedBusWiseId(busItem.busKey);
+                                                                            setBusFormsModalBusKey(busItem.busKey);
+                                                                            fetchBusWiseEntries(busItem.attachedForms);
+                                                                        }}
+                                                                        className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white cursor-pointer transition-colors"
+                                                                    >
+                                                                        Open Forms
+                                                                    </button>
+                                                                )}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setCheckedBusWiseKeys([busItem.busKey]);
+                                                                        setAttachFormsBusSearch('');
+                                                                        setAssignFormsFeedback({ text: '', type: '' });
+                                                                        setIsAttachFormsModalOpen(true);
+                                                                    }}
+                                                                    className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all cursor-pointer"
+                                                                    title={`Attach Forms to ${busItem.busNumber}`}
+                                                                >
+                                                                    <Plus size={15} />
+                                                                </button>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                        {renderPagination(filteredBusesList.length)}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
                 </div>
             )}
 
@@ -2121,8 +2937,8 @@ const BusManagement = () => {
                  </div>
              </Modal>
 
-            <Modal isOpen={isTaxHeaderModalOpen} onClose={handleCloseTaxHeaderModal} title={editingTaxHeaderId ? "Edit Tax Header" : "Add New Tax Header"}>
-                <form onSubmit={(e) => { e.preventDefault(); handleAddOrUpdateTaxHeader(); }} className="space-y-5">
+            <Modal isOpen={isTaxHeaderModalOpen} onClose={handleCloseTaxHeaderModal} title={editingTaxHeaderId ? "Edit Tax Header" : "Add New Tax Header"} maxWidth="max-w-2xl">
+                <form onSubmit={(e) => { e.preventDefault(); handleAddOrUpdateTaxHeader(); }} className="space-y-4">
                     <div>
                         <label className="block text-sm font-semibold text-slate-700 mb-1.5">Tax Name *</label>
                         <input
@@ -2130,7 +2946,7 @@ const BusManagement = () => {
                             value={newTaxHeader.taxName}
                             onChange={(e) => setNewTaxHeader({ ...newTaxHeader, taxName: e.target.value })}
                             placeholder="e.g., GST, Vehicle Tax, Insurance, Road Tax"
-                            className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-purple-500 focus:border-transparent outline-none transition-all"
+                            className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none transition-all"
                         />
                     </div>
                     <div>
@@ -2140,27 +2956,103 @@ const BusManagement = () => {
                             onChange={(e) => setNewTaxHeader({ ...newTaxHeader, description: e.target.value })}
                             placeholder="Optional description for this tax header"
                             rows="2"
-                            className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-purple-500 focus:border-transparent outline-none transition-all resize-none"
+                            className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none transition-all resize-none"
                         />
                     </div>
-                    <div>
-                        <label className="block text-sm font-semibold text-slate-700 mb-1.5">Default Amount</label>
-                        <input
-                            type="number"
-                            step="0.01"
-                            value={newTaxHeader.defaultAmount}
-                            onChange={(e) => setNewTaxHeader({ ...newTaxHeader, defaultAmount: e.target.value })}
-                            placeholder="e.g., 150.00"
-                            className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-purple-500 focus:border-transparent outline-none transition-all"
-                        />
+
+                    {/* Dynamic Form Fields Builder */}
+                    <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/70 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <div>
+                                <label className="block text-sm font-semibold text-slate-800">Form Fields</label>
+                                <p className="text-[11px] text-slate-500">Add fields (e.g., Name as Text, Amount as Number) to display as a form on Taxes & Dues.</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={handleAddBuilderField}
+                                className="px-2.5 py-1.5 rounded-lg bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                                <Plus size={13} />
+                                Add Field
+                            </button>
+                        </div>
+
+                        {(newTaxHeader.fields || []).length === 0 ? (
+                            <p className="text-xs text-slate-400 italic text-center py-2">
+                                No form fields added yet. Click "Add Field" to define custom inputs.
+                            </p>
+                        ) : (
+                            <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                                {(newTaxHeader.fields || []).map((field, idx) => (
+                                    <div key={idx} className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2">
+                                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                                            <div className="sm:col-span-5">
+                                                <input
+                                                    type="text"
+                                                    value={field.label}
+                                                    onChange={(e) => handleUpdateBuilderField(idx, { label: e.target.value })}
+                                                    placeholder="Field Name (e.g. Name, Amount)"
+                                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                />
+                                            </div>
+                                            <div className="sm:col-span-4">
+                                                <select
+                                                    value={field.type}
+                                                    onChange={(e) => handleUpdateBuilderField(idx, { type: e.target.value })}
+                                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                >
+                                                    <option value="text">Text Field</option>
+                                                    <option value="number">Number Field</option>
+                                                    <option value="date">Date Field</option>
+                                                    <option value="textarea">Text Area</option>
+                                                    <option value="select">Dropdown</option>
+                                                </select>
+                                            </div>
+                                            <div className="sm:col-span-2 flex items-center gap-1.5">
+                                                <input
+                                                    type="checkbox"
+                                                    id={`req-field-${idx}`}
+                                                    checked={Boolean(field.required)}
+                                                    onChange={(e) => handleUpdateBuilderField(idx, { required: e.target.checked })}
+                                                    className="w-3.5 h-3.5 rounded border-slate-300 text-[var(--primary)] focus:ring-[var(--primary)]"
+                                                />
+                                                <label htmlFor={`req-field-${idx}`} className="text-[11px] font-medium text-slate-600">
+                                                    Required
+                                                </label>
+                                            </div>
+                                            <div className="sm:col-span-1 flex justify-end">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleRemoveBuilderField(idx)}
+                                                    className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                                                    title="Remove Field"
+                                                >
+                                                    <Trash2 size={14} />
+                                                </button>
+                                            </div>
+                                        </div>
+                                        {field.type === 'select' && (
+                                            <input
+                                                type="text"
+                                                value={field.optionsText || ''}
+                                                onChange={(e) => handleUpdateBuilderField(idx, { optionsText: e.target.value })}
+                                                placeholder="Dropdown options (comma-separated, e.g. Paid, Pending)"
+                                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-slate-50 focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                            />
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
                     </div>
+
                     <div className="flex items-center">
                         <input
                             type="checkbox"
                             id="isActiveHeader"
                             checked={newTaxHeader.isActive}
                             onChange={(e) => setNewTaxHeader({ ...newTaxHeader, isActive: e.target.checked })}
-                            className="w-4 h-4 rounded border-slate-300 text-purple-600 focus:ring-2 focus:ring-purple-500"
+                            className="w-4 h-4 rounded border-slate-300 text-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)]"
                         />
                         <label htmlFor="isActiveHeader" className="ml-2 text-sm font-medium text-slate-700">
                             Active
@@ -2168,11 +3060,641 @@ const BusManagement = () => {
                     </div>
                     <button
                         type="submit"
-                        className="w-full bg-purple-600 text-white font-bold py-3.5 rounded-xl hover:bg-purple-700 transition-colors shadow-lg shadow-purple-200 mt-4"
+                        className="w-full bg-[var(--primary)] text-white font-bold py-3.5 rounded-xl hover:bg-[var(--primary-hover)] transition-colors shadow-lg shadow-blue-200 mt-2 cursor-pointer"
                     >
                         {editingTaxHeaderId ? 'Update Tax Header' : 'Create Tax Header'}
                     </button>
                 </form>
+
+                {editingTaxHeaderId && (() => {
+                    const editingHeader = taxHeaders.find((h) => String(h._id) === String(editingTaxHeaderId));
+                    if (!editingHeader) return null;
+                    const formFields = Array.isArray(editingHeader.fields) ? editingHeader.fields : [];
+                    const assignedBuses = Array.isArray(editingHeader.busAssignments) ? editingHeader.busAssignments : [];
+                    if (formFields.length === 0 && assignedBuses.length === 0) return null;
+
+                    return (
+                        <div className="mt-5 pt-5 border-t border-slate-200 space-y-4">
+                            <div>
+                                <h4 className="text-sm font-semibold text-slate-800">
+                                    {editingHeader.taxName} — Form & Entries
+                                </h4>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    Fill out the configured fields below to record and view entries.
+                                </p>
+                            </div>
+
+                            <form
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    handleSubmitDueEntry(editingHeader);
+                                }}
+                                className="bg-slate-50/70 border border-slate-200 rounded-xl p-3.5 space-y-3"
+                            >
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    {assignedBuses.length > 0 && (
+                                        <>
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                    Bus <span className="text-red-500">*</span>
+                                                </label>
+                                                <select
+                                                    required
+                                                    value={dueFormBusId}
+                                                    onChange={(e) => {
+                                                        const nextId = e.target.value;
+                                                        setDueFormBusId(nextId);
+                                                        const matched = assignedBuses.find((b) => String(b.busId) === String(nextId));
+                                                        setDueFormDueDate(matched?.dueDate || '');
+                                                    }}
+                                                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                >
+                                                    <option value="">Select Bus</option>
+                                                    {assignedBuses.map((b) => (
+                                                        <option key={b.busId} value={b.busId}>
+                                                            {b.busNumber}{b.dueDate ? ` (Due: ${b.dueDate})` : ''}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                    Due Date
+                                                </label>
+                                                <input
+                                                    type="date"
+                                                    value={dueFormDueDate}
+                                                    onChange={(e) => setDueFormDueDate(e.target.value)}
+                                                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                />
+                                            </div>
+                                        </>
+                                    )}
+                                    {formFields.map((field) => {
+                                        const val = dueFormValues[field.key] ?? '';
+                                        return (
+                                            <div key={field.key} className={field.type === 'textarea' ? 'sm:col-span-2' : ''}>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                    {field.label} {field.required && <span className="text-red-500">*</span>}
+                                                </label>
+                                                {renderTaxFieldInput(field, val, (nextVal) =>
+                                                    setDueFormValues((prev) => ({ ...prev, [field.key]: nextVal }))
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+
+                                {dueFormFeedback.text && (
+                                    <div className={`text-xs font-medium px-3 py-2 rounded-lg border ${
+                                        dueFormFeedback.type === 'error'
+                                            ? 'bg-red-50 text-red-700 border-red-200'
+                                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    }`}>
+                                        {dueFormFeedback.text}
+                                    </div>
+                                )}
+
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="submit"
+                                        disabled={dueFormSubmitting}
+                                        className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-lg text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                        {dueFormSubmitting ? 'Saving...' : editingDueEntryId ? 'Update Entry' : 'Save Entry'}
+                                    </button>
+                                    {(editingDueEntryId || dueFormBusId || dueFormDueDate || Object.keys(dueFormValues).length > 0) && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setEditingDueEntryId(null);
+                                                setDueFormValues({});
+                                                setDueFormBusId('');
+                                                setDueFormDueDate('');
+                                                setDueFormFeedback({ text: '', type: '' });
+                                            }}
+                                            className="px-3 py-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-white text-xs font-semibold transition-colors cursor-pointer"
+                                        >
+                                            {editingDueEntryId ? 'Cancel Edit' : 'Clear'}
+                                        </button>
+                                    )}
+                                </div>
+                            </form>
+
+                            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                                {dueEntriesLoading ? (
+                                    <div className="py-6">
+                                        <Loader text="Loading entries..." />
+                                    </div>
+                                ) : dueEntries.length === 0 ? (
+                                    <div className="py-6 text-center text-xs text-slate-500">
+                                        No entries submitted yet for {editingHeader.taxName}.
+                                    </div>
+                                ) : (
+                                    <table className="w-full text-left border-collapse">
+                                        <thead>
+                                            <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider">
+                                                {assignedBuses.length > 0 && (
+                                                    <>
+                                                        <th className="px-3 py-2">Bus</th>
+                                                        <th className="px-3 py-2">Due Date</th>
+                                                    </>
+                                                )}
+                                                {formFields.map((field) => (
+                                                    <th key={field.key} className="px-3 py-2">{field.label}</th>
+                                                ))}
+                                                <th className="px-3 py-2">Saved On</th>
+                                                <th className="px-3 py-2 text-right">Actions</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {dueEntries.map((entry) => (
+                                                <tr key={entry._id} className="hover:bg-blue-50/30 transition-colors">
+                                                    {assignedBuses.length > 0 && (
+                                                        <>
+                                                            <td className="px-3 py-2 text-xs font-bold text-slate-800 whitespace-nowrap">
+                                                                {entry.busNumber || <span className="text-slate-400">--</span>}
+                                                            </td>
+                                                            <td className="px-3 py-2 text-xs text-slate-600 whitespace-nowrap">
+                                                                {entry.dueDate || <span className="text-slate-400">--</span>}
+                                                            </td>
+                                                        </>
+                                                    )}
+                                                    {formFields.map((field) => {
+                                                        const cellVal = entry.values?.[field.key];
+                                                        const hasVal = cellVal !== undefined && cellVal !== null && String(cellVal) !== '';
+                                                        return (
+                                                            <td key={field.key} className="px-3 py-2 text-xs text-slate-700 font-medium">
+                                                                {hasVal ? String(cellVal) : <span className="text-slate-400">--</span>}
+                                                            </td>
+                                                        );
+                                                    })}
+                                                    <td className="px-3 py-2 text-[11px] text-slate-500 whitespace-nowrap">
+                                                        {entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : '--'}
+                                                    </td>
+                                                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                                                        <div className="flex items-center justify-end gap-1">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleEditDueEntry(entry)}
+                                                                className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all"
+                                                                title="Edit Entry"
+                                                            >
+                                                                <Edit size={15} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleDeleteDueEntry(entry._id, editingHeader._id)}
+                                                                className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-all"
+                                                                title="Delete Entry"
+                                                            >
+                                                                <Trash2 size={15} />
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                )}
+                            </div>
+                        </div>
+                    );
+                })()}
+            </Modal>
+
+            {/* Attach Forms to Buses Modal */}
+            <Modal
+                isOpen={isAttachFormsModalOpen}
+                onClose={() => {
+                    setIsAttachFormsModalOpen(false);
+                    setAssignFormsFeedback({ text: '', type: '' });
+                }}
+                title="Attach Forms to Bus"
+                maxWidth="max-w-3xl"
+            >
+                {(() => {
+                    const filteredModalBuses = busWiseRegistry.filter((item) => {
+                        const q = attachFormsBusSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                            (item.busNumber || '').toLowerCase().includes(q) ||
+                            (item.busRecord?.routeId?.routeName || '').toLowerCase().includes(q) ||
+                            (item.busRecord?.campus?.name || '').toLowerCase().includes(q)
+                        );
+                    });
+                    const selectedBusKey = checkedBusWiseKeys[0] || '';
+                    const selectedBusItem = busWiseRegistry.find((item) => item.busKey === selectedBusKey) || null;
+                    const checkedBuses = selectedBusItem ? [selectedBusItem] : [];
+                    const selectedFormCount = Object.keys(assignSelectedFormDueDates).length;
+
+                    return (
+                        <div className="space-y-4">
+                            {/* Step 1: Select Bus (one at a time) */}
+                            <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/70 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <h4 className="text-xs font-bold text-slate-800">
+                                            1. Select Bus {selectedBusItem ? `(${selectedBusItem.busNumber})` : ''}
+                                        </h4>
+                                        <p className="text-[11px] text-slate-500">Choose one bus at a time.</p>
+                                    </div>
+                                    {selectedBusItem && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setCheckedBusWiseKeys([])}
+                                            className="px-2 py-1 rounded-md bg-white border border-red-200 hover:bg-red-50 text-red-600 text-[11px] font-semibold cursor-pointer"
+                                        >
+                                            Clear
+                                        </button>
+                                    )}
+                                </div>
+
+                                <div className="relative">
+                                    <Search size={13} className="absolute left-2.5 top-2.5 text-slate-400 pointer-events-none" />
+                                    <input
+                                        type="text"
+                                        value={attachFormsBusSearch}
+                                        onChange={(e) => setAttachFormsBusSearch(e.target.value)}
+                                        placeholder="Search bus number, route, campus..."
+                                        className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                    />
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
+                                    {filteredModalBuses.map((busItem) => {
+                                        const isSelected = selectedBusKey === busItem.busKey;
+                                        return (
+                                            <button
+                                                type="button"
+                                                key={busItem.busKey}
+                                                onClick={() => setCheckedBusWiseKeys([busItem.busKey])}
+                                                className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                                    isSelected ? 'bg-blue-50 border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'bg-white border-slate-200 hover:bg-slate-50'
+                                                }`}
+                                            >
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                    <Bus size={13} className={isSelected ? 'text-[var(--primary)] shrink-0' : 'text-slate-400 shrink-0'} />
+                                                    <span className={`font-bold truncate ${isSelected ? 'text-[var(--primary)]' : 'text-slate-800'}`}>{busItem.busNumber}</span>
+                                                </div>
+                                                <span className="text-[10px] font-semibold text-slate-500 shrink-0">
+                                                    {busItem.attachedForms.length} {busItem.attachedForms.length === 1 ? 'form' : 'forms'}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {/* Step 2: Select Forms */}
+                            <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/70 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <h4 className="text-xs font-bold text-slate-800">
+                                            2. Select Forms from All Forms ({selectedFormCount} selected)
+                                        </h4>
+                                        <p className="text-[11px] text-slate-500">Pick forms and fill their configured fields for the selected bus.</p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const allChecked = taxHeaders.length > 0 && taxHeaders.every((h) => Object.prototype.hasOwnProperty.call(assignSelectedFormDueDates, h._id));
+                                            if (allChecked) {
+                                                setAssignSelectedFormDueDates({});
+                                                setAssignSelectedFormFieldValues({});
+                                            } else {
+                                                const nextMap = {};
+                                                taxHeaders.forEach((h) => {
+                                                    nextMap[h._id] = assignSelectedFormDueDates[h._id] || '';
+                                                });
+                                                setAssignSelectedFormDueDates(nextMap);
+                                            }
+                                        }}
+                                        disabled={taxHeaders.length === 0}
+                                        className="px-2 py-1 rounded-md bg-white border border-blue-200 hover:bg-blue-50 text-[var(--primary)] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                        {taxHeaders.length > 0 && taxHeaders.every((h) => Object.prototype.hasOwnProperty.call(assignSelectedFormDueDates, h._id))
+                                            ? 'Uncheck All Forms'
+                                            : 'Select All Forms'}
+                                    </button>
+                                </div>
+
+                                {taxHeaders.length === 0 ? (
+                                    <p className="text-xs text-slate-400 italic py-2">No forms created yet in All Forms.</p>
+                                ) : (
+                                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                                        {taxHeaders.map((header) => {
+                                            const isFormChecked = Object.prototype.hasOwnProperty.call(assignSelectedFormDueDates, header._id);
+                                            const headerFields = Array.isArray(header.fields) ? header.fields : [];
+                                            const fieldVals = assignSelectedFormFieldValues[header._id] || {};
+                                            return (
+                                                <div
+                                                    key={header._id}
+                                                    className={`px-3 py-2.5 rounded-lg border text-xs space-y-2.5 transition-colors ${
+                                                        isFormChecked ? 'bg-white border-[var(--primary)] shadow-xs' : 'bg-white/80 border-slate-200'
+                                                    }`}
+                                                >
+                                                    <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-800">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={isFormChecked}
+                                                            onChange={() => {
+                                                                setAssignSelectedFormDueDates((prev) => {
+                                                                    const next = { ...prev };
+                                                                    if (Object.prototype.hasOwnProperty.call(next, header._id)) {
+                                                                        delete next[header._id];
+                                                                    } else {
+                                                                        next[header._id] = '';
+                                                                    }
+                                                                    return next;
+                                                                });
+                                                                if (isFormChecked) {
+                                                                    setAssignSelectedFormFieldValues((prev) => {
+                                                                        const next = { ...prev };
+                                                                        delete next[header._id];
+                                                                        return next;
+                                                                    });
+                                                                }
+                                                            }}
+                                                            className="w-3.5 h-3.5 rounded border-slate-300 text-[var(--primary)] focus:ring-[var(--primary)]"
+                                                        />
+                                                        <span>{header.taxName}</span>
+                                                    </label>
+
+                                                    {isFormChecked && headerFields.length > 0 && (
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+                                                            {headerFields.map((field) => {
+                                                                const val = fieldVals[field.key] ?? '';
+                                                                return (
+                                                                    <div key={field.key} className={field.type === 'textarea' ? 'sm:col-span-2' : ''}>
+                                                                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                                                            {field.label} {field.required && <span className="text-red-500">*</span>}
+                                                                        </label>
+                                                                        {renderTaxFieldInput(field, val, (nextVal) =>
+                                                                            setAssignSelectedFormFieldValues((prev) => ({
+                                                                                ...prev,
+                                                                                [header._id]: {
+                                                                                    ...(prev[header._id] || {}),
+                                                                                    [field.key]: nextVal
+                                                                                }
+                                                                            }))
+                                                                        )}
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+
+                            {assignFormsFeedback.text && (
+                                <div className={`text-xs font-medium px-3 py-2 rounded-lg border ${
+                                    assignFormsFeedback.type === 'error'
+                                        ? 'bg-red-50 text-red-700 border-red-200'
+                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}>
+                                    {assignFormsFeedback.text}
+                                </div>
+                            )}
+
+                            <div className="flex items-center justify-end gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsAttachFormsModalOpen(false)}
+                                    className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                                >
+                                    Close
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={assignFormsSubmitting || selectedFormCount === 0 || checkedBuses.length === 0}
+                                    onClick={async () => {
+                                        await handleApplyFormsToBuses(checkedBuses);
+                                        setIsAttachFormsModalOpen(false);
+                                    }}
+                                    className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-lg text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                    {assignFormsSubmitting
+                                        ? 'Applying...'
+                                        : `Apply ${selectedFormCount || ''} Form${selectedFormCount === 1 ? '' : 's'} to ${selectedBusItem ? selectedBusItem.busNumber : 'Bus'}`}
+                                </button>
+                            </div>
+                        </div>
+                    );
+                })()}
+            </Modal>
+
+            {/* Bus Attached Forms & Entries Modal */}
+            <Modal
+                isOpen={Boolean(busFormsModalBusKey)}
+                onClose={() => setBusFormsModalBusKey('')}
+                title={(() => {
+                    const item = busWiseRegistry.find((b) => b.busKey === busFormsModalBusKey);
+                    return item ? `${item.busNumber} — Attached Forms` : 'Attached Forms';
+                })()}
+                maxWidth="max-w-3xl"
+            >
+                {(() => {
+                    const modalBusItem = busWiseRegistry.find((b) => b.busKey === busFormsModalBusKey);
+                    if (!modalBusItem) return null;
+
+                    return (
+                        <div className="space-y-4">
+                            {busWiseEntriesLoading && (
+                                <div className="py-4">
+                                    <Loader text="Loading attached form entries..." />
+                                </div>
+                            )}
+
+                            {modalBusItem.attachedForms.length === 0 ? (
+                                <div className="py-8 text-center text-xs text-slate-500">
+                                    No forms attached to this bus.
+                                </div>
+                            ) : (
+                                modalBusItem.attachedForms.map(({ header, assignment }, formIdx) => {
+                                    const headerFields = Array.isArray(header.fields) ? header.fields : [];
+                                    const draft = busWiseDraftByHeader[header._id] || {
+                                        values: {},
+                                        dueDate: undefined,
+                                        editingEntryId: null,
+                                        feedback: { text: '', type: '' }
+                                    };
+                                    const effectiveDueDate = draft.dueDate !== undefined ? draft.dueDate : (assignment.dueDate || '');
+                                    const allHeaderEntries = Array.isArray(busWiseEntriesByHeader[header._id])
+                                        ? busWiseEntriesByHeader[header._id]
+                                        : [];
+                                    const busEntries = allHeaderEntries.filter(
+                                        (entry) =>
+                                            (entry.busId && String(entry.busId) === String(modalBusItem.busId)) ||
+                                            (entry.busNumber && entry.busNumber === modalBusItem.busNumber)
+                                    );
+                                    const isSubmitting = busWiseSubmittingHeaderId === header._id;
+
+                                    return (
+                                        <div key={header._id} className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/40">
+                                            <div className="px-4 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    {modalBusItem.attachedForms.length > 1 && (
+                                                        <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-700 text-[10px] font-bold">
+                                                            Form {formIdx + 1} of {modalBusItem.attachedForms.length}
+                                                        </span>
+                                                    )}
+                                                    <h5 className="text-xs font-bold text-slate-800">{header.taxName}</h5>
+                                                    {assignment.dueDate && (
+                                                        <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold">
+                                                            Due Date: {assignment.dueDate}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                                    header.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                                                }`}>
+                                                    {header.isActive ? 'Active' : 'Inactive'}
+                                                </span>
+                                            </div>
+
+                                            <div className="p-4 space-y-4">
+                                                <form
+                                                    onSubmit={(e) => {
+                                                        e.preventDefault();
+                                                        handleSubmitBusWiseEntry(header, assignment, modalBusItem);
+                                                    }}
+                                                    className="space-y-3"
+                                                >
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                        <div>
+                                                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                                Due Date
+                                                            </label>
+                                                            <input
+                                                                type="date"
+                                                                value={effectiveDueDate}
+                                                                onChange={(e) => updateBusWiseDraft(header._id, { dueDate: e.target.value })}
+                                                                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                            />
+                                                        </div>
+                                                        {headerFields.map((field) => {
+                                                            const val = draft.values?.[field.key] ?? '';
+                                                            return (
+                                                                <div key={field.key} className={field.type === 'textarea' ? 'sm:col-span-2' : ''}>
+                                                                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                                        {field.label} {field.required && <span className="text-red-500">*</span>}
+                                                                    </label>
+                                                                    {renderTaxFieldInput(field, val, (nextVal) =>
+                                                                        updateBusWiseDraft(header._id, (prevDraft) => ({
+                                                                            ...prevDraft,
+                                                                            values: { ...(prevDraft.values || {}), [field.key]: nextVal }
+                                                                        }))
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+
+                                                    {draft.feedback?.text && (
+                                                        <div className={`text-xs font-medium px-3 py-2 rounded-lg border ${
+                                                            draft.feedback.type === 'error'
+                                                                ? 'bg-red-50 text-red-700 border-red-200'
+                                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                        }`}>
+                                                            {draft.feedback.text}
+                                                        </div>
+                                                    )}
+
+                                                    <div className="flex items-center gap-2">
+                                                        <button
+                                                            type="submit"
+                                                            disabled={isSubmitting}
+                                                            className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                                                        >
+                                                            {isSubmitting ? 'Saving...' : draft.editingEntryId ? 'Update Entry' : 'Save Entry'}
+                                                        </button>
+                                                        {(draft.editingEntryId || Object.keys(draft.values || {}).length > 0 || draft.dueDate !== undefined) && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => updateBusWiseDraft(header._id, {
+                                                                    values: {},
+                                                                    dueDate: undefined,
+                                                                    editingEntryId: null,
+                                                                    feedback: { text: '', type: '' }
+                                                                })}
+                                                                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 text-xs font-semibold transition-colors cursor-pointer"
+                                                            >
+                                                                {draft.editingEntryId ? 'Cancel Edit' : 'Clear'}
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </form>
+
+                                                {busEntries.length > 0 && (
+                                                    <div className="overflow-x-auto border border-slate-200 rounded-lg bg-white">
+                                                        <table className="w-full text-left border-collapse">
+                                                            <thead>
+                                                                <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider">
+                                                                    <th className="px-3 py-2">Due Date</th>
+                                                                    {headerFields.map((field) => (
+                                                                        <th key={field.key} className="px-3 py-2">{field.label}</th>
+                                                                    ))}
+                                                                    <th className="px-3 py-2">Saved On</th>
+                                                                    <th className="px-3 py-2 text-right">Actions</th>
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody className="divide-y divide-slate-100">
+                                                                {busEntries.map((entry) => (
+                                                                    <tr key={entry._id} className="hover:bg-blue-50/30 transition-colors">
+                                                                        <td className="px-3 py-2 text-xs text-slate-600 whitespace-nowrap">
+                                                                            {entry.dueDate || <span className="text-slate-400">--</span>}
+                                                                        </td>
+                                                                        {headerFields.map((field) => {
+                                                                            const cellVal = entry.values?.[field.key];
+                                                                            const hasVal = cellVal !== undefined && cellVal !== null && String(cellVal) !== '';
+                                                                            return (
+                                                                                <td key={field.key} className="px-3 py-2 text-xs text-slate-700 font-medium">
+                                                                                    {hasVal ? String(cellVal) : <span className="text-slate-400">--</span>}
+                                                                                </td>
+                                                                            );
+                                                                        })}
+                                                                        <td className="px-3 py-2 text-[11px] text-slate-500 whitespace-nowrap">
+                                                                            {entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : '--'}
+                                                                        </td>
+                                                                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                                                                            <div className="flex items-center justify-end gap-1">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => handleEditBusWiseEntry(header._id, entry)}
+                                                                                    className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all"
+                                                                                    title="Edit Entry"
+                                                                                >
+                                                                                    <Edit size={14} />
+                                                                                </button>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => handleDeleteBusWiseEntry(header._id, entry._id)}
+                                                                                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-all"
+                                                                                    title="Delete Entry"
+                                                                                >
+                                                                                    <Trash2 size={14} />
+                                                                                </button>
+                                                                            </div>
+                                                                        </td>
+                                                                    </tr>
+                                                                ))}
+                                                            </tbody>
+                                                        </table>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                    );
+                })()}
             </Modal>
             
             {/* Tax History Modal */}
