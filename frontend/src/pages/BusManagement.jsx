@@ -23,15 +23,84 @@ import {
     ChevronRight,
     Search,
     MoreVertical,
-    FileText
+    FileText,
+    Bell,
+    Mail
 } from 'lucide-react';
 
 const API = import.meta.env.VITE_API_URL || '';
 
 const TABS = { buses: 'buses', otherVehicles: 'otherVehicles', mapping: 'mapping', staffMapping: 'staffMapping', staff: 'staff', taxHeaders: 'taxHeaders' };
 
+const createEmptyTaxHeader = () => ({
+    taxName: '',
+    description: '',
+    defaultAmount: '',
+    isActive: true,
+    hasDueDate: false,
+    dueNotification: {
+        enabled: false,
+        remindBeforeDaysText: '7, 3, 1, 0',
+        notifyOverdue: false,
+        emailEnabled: true,
+        smsEnabled: false,
+        recipientEmailsText: '',
+        recipientPhonesText: '',
+        notifyAllAdmins: true,
+        smsTemplateId: ''
+    },
+    fields: []
+});
+
 
 const todayDateInput = () => new Date().toISOString().slice(0, 10);
+
+const getTaxDueStatus = (dueDate) => {
+    const raw = String(dueDate || '').trim();
+    if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+        return {
+            chipClass: 'bg-slate-100 text-slate-700 border-slate-200',
+            closeClass: 'text-slate-400 hover:text-red-600',
+            tag: ''
+        };
+    }
+    const todayStr = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(new Date());
+    const [ty, tm, td] = todayStr.split('-').map(Number);
+    const [dy, dm, dd] = raw.split('-').map(Number);
+    const diffDays = Math.round((Date.UTC(dy, dm - 1, dd) - Date.UTC(ty, tm - 1, td)) / 86400000);
+
+    if (diffDays < 0) {
+        return {
+            chipClass: 'bg-red-50 text-red-700 border-red-200',
+            closeClass: 'text-red-400 hover:text-red-700',
+            tag: `Overdue ${Math.abs(diffDays)}d`
+        };
+    }
+    if (diffDays === 0) {
+        return {
+            chipClass: 'bg-amber-50 text-amber-800 border-amber-300',
+            closeClass: 'text-amber-500 hover:text-red-600',
+            tag: 'Due Today'
+        };
+    }
+    if (diffDays <= 3) {
+        return {
+            chipClass: 'bg-amber-50 text-amber-700 border-amber-200',
+            closeClass: 'text-amber-400 hover:text-red-600',
+            tag: `${diffDays}d left`
+        };
+    }
+    return {
+        chipClass: 'bg-blue-50 text-blue-700 border-blue-200',
+        closeClass: 'text-blue-400 hover:text-red-600',
+        tag: `${diffDays}d left`
+    };
+};
 
 const normalizeStaffName = (name) => (name || '').trim().toLowerCase();
 
@@ -117,13 +186,18 @@ const BusManagement = () => {
     const [taxHeadersLoading, setTaxHeadersLoading] = useState(true);
     const [isTaxHeaderModalOpen, setIsTaxHeaderModalOpen] = useState(false);
     const [editingTaxHeaderId, setEditingTaxHeaderId] = useState(null);
-    const [newTaxHeader, setNewTaxHeader] = useState({
-        taxName: '',
-        description: '',
-        defaultAmount: '',
-        isActive: true,
-        fields: []
-    });
+    const [newTaxHeader, setNewTaxHeader] = useState(createEmptyTaxHeader);
+    const [smsTemplates, setSmsTemplates] = useState([]);
+    const [triggeringDueCheck, setTriggeringDueCheck] = useState(false);
+    const [dueCheckFeedback, setDueCheckFeedback] = useState({ text: '', type: '' });
+    const [notifUsers, setNotifUsers] = useState([]);
+    const [notifUsersLoading, setNotifUsersLoading] = useState(false);
+    const [notifRecipients, setNotifRecipients] = useState([]);
+    const [notifConfigLoading, setNotifConfigLoading] = useState(false);
+    const [savingNotifConfig, setSavingNotifConfig] = useState(false);
+    const [notifConfigFeedback, setNotifConfigFeedback] = useState({ text: '', type: '' });
+    const [notifUserSearch, setNotifUserSearch] = useState('');
+    const [notifLogs, setNotifLogs] = useState([]);
     const [selectedFormHeaderId, setSelectedFormHeaderId] = useState('');
     const [dueFormValues, setDueFormValues] = useState({});
     const [dueFormBusId, setDueFormBusId] = useState('');
@@ -168,6 +242,18 @@ const BusManagement = () => {
     useEffect(() => {
         setCurrentPage(1);
     }, [activeTab, staffSubTab, selectedCampusFilter, taxesDuesSubTab, busWiseFilterMode, busWiseSearch]);
+
+    useEffect(() => {
+        if (activeTab === TABS.taxHeaders) {
+            fetchNotifConfigAndLogs();
+        }
+    }, [activeTab]);
+
+    useEffect(() => {
+        if (activeTab === TABS.taxHeaders && taxesDuesSubTab === 'notifications' && notifUsers.length === 0) {
+            fetchNotifUsers();
+        }
+    }, [activeTab, taxesDuesSubTab]);
 
     const fetchBuses = async () => {
         try {
@@ -340,6 +426,136 @@ const BusManagement = () => {
             setTaxHeaders([]);
         } finally {
             setTaxHeadersLoading(false);
+        }
+    };
+
+    const fetchSmsTemplates = async () => {
+        try {
+            const response = await apiFetch(`${API}/communications/templates`);
+            if (response.ok) {
+                const json = await response.json();
+                setSmsTemplates(Array.isArray(json.data) ? json.data : []);
+            }
+        } catch (error) {
+            console.error('Error fetching SMS templates:', error);
+        }
+    };
+
+    const handleTriggerDueCheck = async () => {
+        setTriggeringDueCheck(true);
+        setDueCheckFeedback({ text: '', type: '' });
+        try {
+            const response = await apiFetch(`${API}/tax-headers/check-due-notifications`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            const data = await response.json().catch(() => ({}));
+            if (response.ok && data.summary) {
+                const s = data.summary;
+                setDueCheckFeedback({
+                    text: `Checked ${s.checkedHeaders} tax/due(s), ${s.checkedAssignments} bus assignment(s): ${s.sentCount} sent, ${s.skippedCount} skipped, ${s.failedCount} failed.`,
+                    type: s.failedCount > 0 ? 'error' : 'success'
+                });
+                fetchNotifConfigAndLogs();
+            } else {
+                setDueCheckFeedback({
+                    text: data.message || 'Failed to run due-date notification check.',
+                    type: 'error'
+                });
+            }
+        } catch (error) {
+            setDueCheckFeedback({
+                text: error.message || 'Failed to run due-date notification check.',
+                type: 'error'
+            });
+        } finally {
+            setTriggeringDueCheck(false);
+        }
+    };
+
+    const fetchNotifConfigAndLogs = async () => {
+        setNotifConfigLoading(true);
+        try {
+            const [cfgRes, logsRes] = await Promise.all([
+                apiFetch(`${API}/tax-headers/notification-config`),
+                apiFetch(`${API}/tax-headers/notification-logs?limit=20`)
+            ]);
+            if (cfgRes.ok) {
+                const cfg = await cfgRes.json();
+                setNotifRecipients(Array.isArray(cfg.recipients) ? cfg.recipients : []);
+            }
+            if (logsRes.ok) {
+                const logs = await logsRes.json();
+                setNotifLogs(Array.isArray(logs) ? logs : []);
+            }
+        } catch (error) {
+            console.error('Error loading notification config/logs:', error);
+        } finally {
+            setNotifConfigLoading(false);
+        }
+    };
+
+    const fetchNotifUsers = async () => {
+        setNotifUsersLoading(true);
+        try {
+            const res = await apiFetch(`${API}/tax-headers/notification-users`);
+            if (res.ok) {
+                const users = await res.json();
+                setNotifUsers(Array.isArray(users) ? users : []);
+            }
+        } catch (error) {
+            console.error('Error loading users for notification service:', error);
+        } finally {
+            setNotifUsersLoading(false);
+        }
+    };
+
+    const toggleNotifRecipient = (user) => {
+        const uid = String(user._id);
+        setNotifRecipients((prev) => {
+            const exists = prev.some((r) => String(r.userId) === uid);
+            if (exists) {
+                return prev.filter((r) => String(r.userId) !== uid);
+            }
+            return [
+                ...prev,
+                {
+                    userId: uid,
+                    name: user.employee_name || user.name || user.username || '',
+                    empNo: user.emp_no || '',
+                    email: user.email || '',
+                    phone: user.phone || '',
+                    roles: Array.isArray(user.roles) ? user.roles : [],
+                    isSuperAdmin: Boolean(user.is_superadmin)
+                }
+            ];
+        });
+    };
+
+    const handleSaveNotifRecipients = async () => {
+        setSavingNotifConfig(true);
+        setNotifConfigFeedback({ text: '', type: '' });
+        try {
+            const res = await apiFetch(`${API}/tax-headers/notification-config`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ recipients: notifRecipients })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) {
+                setNotifRecipients(Array.isArray(data.recipients) ? data.recipients : notifRecipients);
+                setNotifConfigFeedback({
+                    text: `Saved ${Array.isArray(data.recipients) ? data.recipients.length : notifRecipients.length} recipient(s). Only these users will receive tax due reminders.`,
+                    type: 'success'
+                });
+            } else {
+                setNotifConfigFeedback({ text: data.message || 'Failed to save recipients.', type: 'error' });
+            }
+        } catch (error) {
+            setNotifConfigFeedback({ text: error.message || 'Failed to save recipients.', type: 'error' });
+        } finally {
+            setSavingNotifConfig(false);
         }
     };
 
@@ -849,6 +1065,9 @@ const BusManagement = () => {
       };
 
     const handleOpenTaxHeaderModal = (taxHeader = null) => {
+        if (smsTemplates.length === 0) {
+            fetchSmsTemplates();
+        }
         if (taxHeader) {
             setEditingTaxHeaderId(taxHeader._id);
             setSelectedFormHeaderId(taxHeader._id);
@@ -858,11 +1077,26 @@ const BusManagement = () => {
             setEditingDueEntryId(null);
             setDueFormFeedback({ text: '', type: '' });
             fetchTaxDueEntries(taxHeader._id);
+            const dn = taxHeader.dueNotification || {};
             setNewTaxHeader({
                 taxName: taxHeader.taxName,
                 description: taxHeader.description || '',
                 defaultAmount: taxHeader.defaultAmount || '',
                 isActive: taxHeader.isActive,
+                hasDueDate: Boolean(taxHeader.hasDueDate),
+                dueNotification: {
+                    enabled: Boolean(dn.enabled),
+                    remindBeforeDaysText: Array.isArray(dn.remindBeforeDays) && dn.remindBeforeDays.length > 0
+                        ? dn.remindBeforeDays.join(', ')
+                        : '7, 3, 1, 0',
+                    notifyOverdue: Boolean(dn.notifyOverdue),
+                    emailEnabled: dn.channels?.email !== false,
+                    smsEnabled: Boolean(dn.channels?.sms),
+                    recipientEmailsText: Array.isArray(dn.recipientEmails) ? dn.recipientEmails.join(', ') : '',
+                    recipientPhonesText: Array.isArray(dn.recipientPhones) ? dn.recipientPhones.join(', ') : '',
+                    notifyAllAdmins: dn.notifyAllAdmins !== false,
+                    smsTemplateId: dn.smsTemplateId || ''
+                },
                 fields: Array.isArray(taxHeader.fields)
                     ? taxHeader.fields.map((f) => ({
                         key: f.key || '',
@@ -875,13 +1109,7 @@ const BusManagement = () => {
             });
         } else {
             setEditingTaxHeaderId(null);
-            setNewTaxHeader({
-                taxName: '',
-                description: '',
-                defaultAmount: '',
-                isActive: true,
-                fields: []
-            });
+            setNewTaxHeader(createEmptyTaxHeader());
         }
         setIsTaxHeaderModalOpen(true);
     };
@@ -894,13 +1122,7 @@ const BusManagement = () => {
         setDueFormDueDate('');
         setEditingDueEntryId(null);
         setDueFormFeedback({ text: '', type: '' });
-        setNewTaxHeader({
-            taxName: '',
-            description: '',
-            defaultAmount: '',
-            isActive: true,
-            fields: []
-        });
+        setNewTaxHeader(createEmptyTaxHeader());
     };
 
     const handleAddBuilderField = () => {
@@ -952,11 +1174,31 @@ const BusManagement = () => {
 
             const method = editingTaxHeaderId ? 'PUT' : 'POST';
 
+            const dn = newTaxHeader.dueNotification || {};
+            const remindBeforeDays = String(dn.remindBeforeDaysText || '7,3,1,0')
+                .split(/[,;\s]+/)
+                .map((s) => Number(s.trim()))
+                .filter((n) => Number.isFinite(n) && n >= 0 && n <= 365);
+
             const payload = {
                 taxName: newTaxHeader.taxName.trim(),
                 description: newTaxHeader.description.trim(),
                 defaultAmount: newTaxHeader.defaultAmount ? parseFloat(newTaxHeader.defaultAmount) : 0,
                 isActive: newTaxHeader.isActive,
+                hasDueDate: Boolean(newTaxHeader.hasDueDate),
+                dueNotification: {
+                    enabled: Boolean(newTaxHeader.hasDueDate && dn.enabled),
+                    remindBeforeDays: remindBeforeDays.length > 0 ? remindBeforeDays : [7, 3, 1, 0],
+                    notifyOverdue: Boolean(dn.notifyOverdue),
+                    channels: {
+                        email: Boolean(dn.emailEnabled),
+                        sms: Boolean(dn.smsEnabled)
+                    },
+                    recipientEmails: String(dn.recipientEmailsText || '').split(/[,;\n]+/).map((e) => e.trim()).filter(Boolean),
+                    recipientPhones: String(dn.recipientPhonesText || '').split(/[,;\n]+/).map((p) => p.trim()).filter(Boolean),
+                    notifyAllAdmins: dn.notifyAllAdmins !== false,
+                    smsTemplateId: dn.smsTemplateId || null
+                },
                 fields: preparedFields
             };
 
@@ -1199,7 +1441,18 @@ const BusManagement = () => {
             return;
         }
         if (selectedHeaderIds.length === 0) {
-            setAssignFormsFeedback({ text: 'Please select at least one form to apply.', type: 'error' });
+            setAssignFormsFeedback({ text: 'Please select at least one tax/due to apply.', type: 'error' });
+            return;
+        }
+
+        const missingDueDateHeader = selectedHeaderIds
+            .map((id) => taxHeaders.find((h) => String(h._id) === String(id)))
+            .find((h) => h?.hasDueDate && !String(assignSelectedFormDueDates[h._id] || '').trim());
+        if (missingDueDateHeader) {
+            setAssignFormsFeedback({
+                text: `Please set a Due Date for "${missingDueDateHeader.taxName}".`,
+                type: 'error'
+            });
             return;
         }
 
@@ -1276,12 +1529,12 @@ const BusManagement = () => {
             setAssignSelectedFormFieldValues({});
             setCheckedBusWiseKeys([]);
             setAssignFormsFeedback({
-                text: `Applied ${selectedHeaderIds.length} form(s) to ${targetBuses.length} bus(es).`,
+                text: `Applied ${selectedHeaderIds.length} tax/due(s) to ${targetBuses.length} bus(es).`,
                 type: 'success'
             });
         } catch (error) {
-            console.error('Error applying forms to buses:', error);
-            setAssignFormsFeedback({ text: error.message || 'Failed to apply forms.', type: 'error' });
+            console.error('Error applying taxes & dues to buses:', error);
+            setAssignFormsFeedback({ text: error.message || 'Failed to apply taxes & dues.', type: 'error' });
         } finally {
             setAssignFormsSubmitting(false);
         }
@@ -1310,11 +1563,11 @@ const BusManagement = () => {
                 await fetchTaxHeaders();
             } else {
                 const err = await res.json().catch(() => ({}));
-                alert(err.message || 'Failed to remove form from bus');
+                alert(err.message || 'Failed to remove tax/due from bus');
             }
         } catch (error) {
-            console.error('Error removing form from bus:', error);
-            alert('Error removing form from bus');
+            console.error('Error removing tax/due from bus:', error);
+            alert('Error removing tax/due from bus');
         }
     };
 
@@ -1901,7 +2154,7 @@ const BusManagement = () => {
                                     {getPaginatedData(staffSubTab === 'drivers' ? drivers : cleaners).map((staff) => (
                                         <tr key={staff._id} className="hover:bg-blue-50/30 transition-colors">
                                             <td className="px-3 py-2">
-                                                <div className="flex items-center">
+                            <div className="flex items-center">
                                                     <div className={`p-1.5 rounded-lg mr-3 ${staffSubTab === 'drivers' ? 'bg-blue-100 text-blue-600' : 'bg-amber-100 text-amber-600'}`}>
                                                         <User size={18} />
                                                     </div>
@@ -1943,7 +2196,7 @@ const BusManagement = () => {
                                         : 'text-slate-600 hover:bg-slate-50'
                                 }`}
                             >
-                                All Forms ({taxHeaders.length})
+                                All Taxes & Dues ({taxHeaders.length})
                             </button>
                             <button
                                 type="button"
@@ -1954,7 +2207,19 @@ const BusManagement = () => {
                                         : 'text-slate-600 hover:bg-slate-50'
                                 }`}
                             >
-                                Selected Buses & Attached Forms ({busWiseRegistry.length})
+                                Selected Buses & Attached Taxes ({busWiseRegistry.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setTaxesDuesSubTab('notifications')}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                                    taxesDuesSubTab === 'notifications'
+                                        ? 'bg-[var(--primary)] text-white shadow-xs'
+                                        : 'text-slate-600 hover:bg-slate-50'
+                                }`}
+                            >
+                                <Bell size={13} />
+                                Notification Service ({notifRecipients.length})
                             </button>
                         </div>
                     </div>
@@ -1967,15 +2232,36 @@ const BusManagement = () => {
                                 <h3 className="text-sm font-semibold text-slate-800">Tax Headers Management</h3>
                                 <p className="text-xs text-slate-500 mt-0.5">Create and manage reusable tax headers that can be applied to buses.</p>
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => handleOpenTaxHeaderModal()}
-                                className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center self-start sm:self-auto group cursor-pointer shrink-0"
-                            >
-                                <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
-                                Add Taxes & Dues
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={handleTriggerDueCheck}
+                                    disabled={triggeringDueCheck}
+                                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                    title="Run due-date reminder notifications now"
+                                >
+                                    <Bell size={13} />
+                                    {triggeringDueCheck ? 'Checking...' : 'Run Due Reminders'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleOpenTaxHeaderModal()}
+                                    className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center group cursor-pointer"
+                                >
+                                    <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
+                                    Add Taxes & Dues
+                                </button>
+                            </div>
                         </div>
+                        {dueCheckFeedback.text && (
+                            <div className={`mx-3 mt-2.5 text-xs font-medium px-3 py-2 rounded-lg border ${
+                                dueCheckFeedback.type === 'error'
+                                    ? 'bg-red-50 text-red-700 border-red-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}>
+                                {dueCheckFeedback.text}
+                            </div>
+                        )}
                         {taxHeadersLoading ? (
                             <div className="py-12">
                                 <Loader text="Loading tax headers..." />
@@ -1991,7 +2277,7 @@ const BusManagement = () => {
                                         <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider">
                                             <th className="px-3 py-2">Tax Name</th>
                                             <th className="px-3 py-2">Description</th>
-                                            <th className="px-3 py-2">Form Fields</th>
+                                            <th className="px-3 py-2">Tax Fields</th>
                                             <th className="px-3 py-2">Status</th>
                                             <th className="px-3 py-2 text-right">Actions</th>
                                         </tr>
@@ -2003,6 +2289,21 @@ const BusManagement = () => {
                                             <tr key={header._id} className="hover:bg-blue-50/30 transition-colors">
                                                 <td className="px-3 py-2">
                                                     <p className="font-bold text-slate-800 text-sm">{header.taxName}</p>
+                                                    {(header.hasDueDate || header.dueNotification?.enabled) && (
+                                                        <div className="flex flex-wrap gap-1 mt-1">
+                                                            {header.hasDueDate && (
+                                                                <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-semibold">
+                                                                    Due Date
+                                                                </span>
+                                                            )}
+                                                            {header.dueNotification?.enabled && (
+                                                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold inline-flex items-center gap-1">
+                                                                    <Bell size={10} />
+                                                                    {(header.dueNotification.remindBeforeDays || [7, 3, 1, 0]).map((d) => `${d}d`).join(', ')}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </td>
                                                 <td className="px-3 py-2 text-xs text-slate-600">
                                                     {header.description || <span className="text-slate-400 italic text-xs">--</span>}
@@ -2076,9 +2377,9 @@ const BusManagement = () => {
                             <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
                                 <div className="px-3 py-2.5 border-b border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                                     <div>
-                                        <h3 className="text-sm font-semibold text-slate-800">Selected Buses & Attached Forms</h3>
+                                        <h3 className="text-sm font-semibold text-slate-800">Selected Buses & Attached Taxes</h3>
                                         <p className="text-xs text-slate-500 mt-0.5">
-                                            View all buses and manage the forms attached to each bus.
+                                            View all buses and manage the taxes &amp; dues attached to each bus.
                                         </p>
                                     </div>
                                     <button
@@ -2091,7 +2392,7 @@ const BusManagement = () => {
                                         className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all hover:shadow-md active:scale-95 flex items-center self-start sm:self-auto group cursor-pointer shrink-0"
                                     >
                                         <Plus className="mr-1.5 group-hover:rotate-90 transition-transform" size={14} />
-                                        Attach Forms
+                                        Attach Taxes &amp; Dues
                                     </button>
                                 </div>
 
@@ -2102,7 +2403,7 @@ const BusManagement = () => {
                                             type="text"
                                             value={busWiseSearch}
                                             onChange={(e) => setBusWiseSearch(e.target.value)}
-                                            placeholder="Search bus number, route, form..."
+                                            placeholder="Search bus number, route, tax..."
                                             className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-[var(--primary)] focus:bg-white"
                                         />
                                     </div>
@@ -2127,7 +2428,7 @@ const BusManagement = () => {
                                                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                                             }`}
                                         >
-                                            With Forms ({busWiseAssignedCount})
+                                            With Taxes ({busWiseAssignedCount})
                                         </button>
                                     </div>
                                 </div>
@@ -2145,61 +2446,73 @@ const BusManagement = () => {
                                         <table className="w-full text-left border-collapse">
                                             <thead>
                                                 <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider">
-                                                    <th className="px-3 py-2">Bus Number</th>
-                                                    <th className="px-3 py-2">Route / Campus</th>
-                                                    <th className="px-3 py-2">Attached Forms & Due Dates</th>
-                                                    <th className="px-3 py-2">Forms Count</th>
-                                                    <th className="px-3 py-2 text-right">Actions</th>
+                                                    <th className="px-3 py-2.5 whitespace-nowrap">Bus Number</th>
+                                                    <th className="px-3 py-2.5 whitespace-nowrap">Route / Campus</th>
+                                                    <th className="px-3 py-2.5">Attached Taxes & Due Dates</th>
+                                                    <th className="px-3 py-2.5 whitespace-nowrap">Taxes Count</th>
+                                                    <th className="px-3 py-2.5 text-right whitespace-nowrap">Actions</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-100">
                                                 {getPaginatedData(filteredBusesList).map((busItem) => (
-                                                    <tr key={busItem.busKey} className="hover:bg-blue-50/30 transition-colors">
-                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                    <tr
+                                                        key={busItem.busKey}
+                                                        onClick={() => {
+                                                            if (busItem.attachedForms.length > 0) {
+                                                                setSelectedBusWiseId(busItem.busKey);
+                                                                setBusFormsModalBusKey(busItem.busKey);
+                                                                fetchBusWiseEntries(busItem.attachedForms);
+                                                            } else {
+                                                                setCheckedBusWiseKeys([busItem.busKey]);
+                                                                setAttachFormsBusSearch('');
+                                                                setAssignFormsFeedback({ text: '', type: '' });
+                                                                setIsAttachFormsModalOpen(true);
+                                                            }
+                                                        }}
+                                                        className="hover:bg-blue-50/40 transition-colors align-middle cursor-pointer"
+                                                    >
+                                                        <td className="px-3 py-2.5 whitespace-nowrap">
                                                             <div className="flex items-center gap-2">
                                                                 <Bus size={14} className="text-[var(--primary)] shrink-0" />
                                                                 <span className="font-bold text-slate-800 text-sm">{busItem.busNumber}</span>
                                                             </div>
                                                         </td>
-                                                        <td className="px-3 py-2 text-xs text-slate-600">
+                                                        <td className="px-3 py-2.5 text-xs text-slate-600 whitespace-nowrap">
                                                             {[busItem.busRecord?.routeId?.routeName, busItem.busRecord?.campus?.name].filter(Boolean).join(' • ') || (
                                                                 <span className="text-slate-400 italic text-xs">--</span>
                                                             )}
                                                         </td>
-                                                        <td className="px-3 py-2">
+                                                        <td className="px-3 py-2.5">
                                                             {busItem.attachedForms.length > 0 ? (
-                                                                <div className="flex flex-wrap gap-1.5 max-w-md">
-                                                                    {busItem.attachedForms.map(({ header, assignment }) => (
-                                                                        <span
-                                                                            key={header._id}
-                                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-semibold whitespace-nowrap"
-                                                                        >
-                                                                            <span>
-                                                                                {header.taxName}
-                                                                                {assignment.dueDate ? ` • ${assignment.dueDate}` : ''}
-                                                                            </span>
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() => handleDetachFormFromBus(header, busItem)}
-                                                                                className="text-blue-400 hover:text-red-600 cursor-pointer"
-                                                                                title={`Remove ${header.taxName} from ${busItem.busNumber}`}
+                                                                <div className="flex flex-wrap gap-1.5">
+                                                                    {busItem.attachedForms.map(({ header, assignment }) => {
+                                                                        const status = getTaxDueStatus(assignment.dueDate);
+                                                                        return (
+                                                                            <span
+                                                                                key={header._id}
+                                                                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap ${status.chipClass}`}
                                                                             >
-                                                                                <X size={11} />
-                                                                            </button>
-                                                                        </span>
-                                                                    ))}
+                                                                                <span>{header.taxName}</span>
+                                                                                {assignment.dueDate && (
+                                                                                    <span className="opacity-80 font-medium">
+                                                                                        {assignment.dueDate}{status.tag ? ` (${status.tag})` : ''}
+                                                                                    </span>
+                                                                                )}
+                                                                            </span>
+                                                                        );
+                                                                    })}
                                                                 </div>
                                                             ) : (
                                                                 <span className="text-slate-400 italic text-xs">--</span>
                                                             )}
                                                         </td>
-                                                        <td className="px-3 py-2 whitespace-nowrap">
+                                                        <td className="px-3 py-2.5 whitespace-nowrap">
                                                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                                                                 busItem.attachedForms.length > 0
                                                                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                                                     : 'bg-slate-100 text-slate-500 border-slate-200'
                                                             }`}>
-                                                                {busItem.attachedForms.length} {busItem.attachedForms.length === 1 ? 'Form' : 'Forms'}
+                                                                {busItem.attachedForms.length} {busItem.attachedForms.length === 1 ? 'Tax' : 'Taxes'}
                                                             </span>
                                                         </td>
                                                         <td className="px-3 py-2 text-right whitespace-nowrap">
@@ -2207,26 +2520,28 @@ const BusManagement = () => {
                                                                 {busItem.attachedForms.length > 0 && (
                                                                     <button
                                                                         type="button"
-                                                                        onClick={() => {
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
                                                                             setSelectedBusWiseId(busItem.busKey);
                                                                             setBusFormsModalBusKey(busItem.busKey);
                                                                             fetchBusWiseEntries(busItem.attachedForms);
                                                                         }}
                                                                         className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white cursor-pointer transition-colors"
                                                                     >
-                                                                        Open Forms
+                                                                        Open Taxes &amp; Dues
                                                                     </button>
                                                                 )}
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => {
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
                                                                         setCheckedBusWiseKeys([busItem.busKey]);
                                                                         setAttachFormsBusSearch('');
                                                                         setAssignFormsFeedback({ text: '', type: '' });
                                                                         setIsAttachFormsModalOpen(true);
                                                                     }}
                                                                     className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all cursor-pointer"
-                                                                    title={`Attach Forms to ${busItem.busNumber}`}
+                                                                    title={`Attach Taxes & Dues to ${busItem.busNumber}`}
                                                                 >
                                                                     <Plus size={15} />
                                                                 </button>
@@ -2239,6 +2554,230 @@ const BusManagement = () => {
                                         {renderPagination(filteredBusesList.length)}
                                     </div>
                                 )}
+                            </div>
+                        );
+                    })()}
+
+                    {taxesDuesSubTab === 'notifications' && (() => {
+                        const selectedIds = new Set(notifRecipients.map((r) => String(r.userId)));
+                        const q = notifUserSearch.trim().toLowerCase();
+                        const filteredUsers = notifUsers.filter((u) => {
+                            if (!q) return true;
+                            const name = (u.employee_name || u.name || u.username || '').toLowerCase();
+                            const empNo = (u.emp_no || '').toLowerCase();
+                            const email = (u.email || '').toLowerCase();
+                            const phone = (u.phone || '').toLowerCase();
+                            const rolesStr = Array.isArray(u.roles) ? u.roles.join(' ').toLowerCase() : '';
+                            return name.includes(q) || empNo.includes(q) || email.includes(q) || phone.includes(q) || rolesStr.includes(q);
+                        });
+
+                        return (
+                            <div className="space-y-4">
+                                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                                    <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                        <div>
+                                            <h3 className="text-sm font-semibold text-slate-800">Notification Service — Recipients</h3>
+                                            <p className="text-xs text-slate-500 mt-0.5">
+                                                Select users from User Management. Tax due-date reminders will be sent only to these selected recipients.
+                                            </p>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={handleTriggerDueCheck}
+                                                disabled={triggeringDueCheck}
+                                                className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                            >
+                                                <Bell size={13} />
+                                                {triggeringDueCheck ? 'Checking...' : 'Run Due Reminders'}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleSaveNotifRecipients}
+                                                disabled={savingNotifConfig}
+                                                className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50"
+                                            >
+                                                {savingNotifConfig ? 'Saving...' : `Save Recipients (${notifRecipients.length})`}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {dueCheckFeedback.text && (
+                                        <div className={`mx-4 mt-3 text-xs font-medium px-3 py-2 rounded-lg border ${
+                                            dueCheckFeedback.type === 'error'
+                                                ? 'bg-red-50 text-red-700 border-red-200'
+                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        }`}>
+                                            {dueCheckFeedback.text}
+                                        </div>
+                                    )}
+
+                                    {notifConfigFeedback.text && (
+                                        <div className={`mx-4 mt-3 text-xs font-medium px-3 py-2 rounded-lg border ${
+                                            notifConfigFeedback.type === 'error'
+                                                ? 'bg-red-50 text-red-700 border-red-200'
+                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        }`}>
+                                            {notifConfigFeedback.text}
+                                        </div>
+                                    )}
+
+                                    <div className="px-4 py-2.5 border-b border-slate-100 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                        <div className="relative w-full sm:w-80">
+                                            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                            <input
+                                                type="text"
+                                                value={notifUserSearch}
+                                                onChange={(e) => setNotifUserSearch(e.target.value)}
+                                                placeholder="Search user by name, emp no, email, role..."
+                                                className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-[var(--primary)] focus:bg-white"
+                                            />
+                                        </div>
+                                        <div className="text-xs text-slate-500 font-medium">
+                                            Selected: <span className="font-bold text-slate-800">{notifRecipients.length}</span> user(s)
+                                        </div>
+                                    </div>
+
+                                    {notifUsersLoading || notifConfigLoading ? (
+                                        <div className="py-10">
+                                            <Loader text="Loading User Management recipients..." />
+                                        </div>
+                                    ) : filteredUsers.length === 0 ? (
+                                        <div className="p-10 text-center text-xs text-slate-500">
+                                            No users found matching your search.
+                                        </div>
+                                    ) : (
+                                        <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                                            <table className="w-full text-left border-collapse">
+                                                <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider z-10">
+                                                    <tr>
+                                                        <th className="px-4 py-2.5 w-10">Select</th>
+                                                        <th className="px-3 py-2.5">User</th>
+                                                        <th className="px-3 py-2.5">Roles</th>
+                                                        <th className="px-3 py-2.5">Email</th>
+                                                        <th className="px-3 py-2.5">Phone</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100">
+                                                    {filteredUsers.map((u) => {
+                                                        const uid = String(u._id);
+                                                        const checked = selectedIds.has(uid);
+                                                        const displayName = u.employee_name || u.name || u.username || 'Unnamed';
+                                                        return (
+                                                            <tr
+                                                                key={uid}
+                                                                onClick={() => toggleNotifRecipient(u)}
+                                                                className={`cursor-pointer transition-colors ${
+                                                                    checked ? 'bg-blue-50/50 hover:bg-blue-50/80' : 'hover:bg-slate-50'
+                                                                }`}
+                                                            >
+                                                                <td className="px-4 py-2.5">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={checked}
+                                                                        onChange={() => {}}
+                                                                        className="w-4 h-4 rounded border-slate-300 text-[var(--primary)] focus:ring-[var(--primary)] cursor-pointer"
+                                                                    />
+                                                                </td>
+                                                                <td className="px-3 py-2.5">
+                                                                    <p className="text-xs font-bold text-slate-800">{displayName}</p>
+                                                                    {u.emp_no && (
+                                                                        <p className="text-[10px] text-slate-400 font-medium">{u.emp_no}</p>
+                                                                    )}
+                                                                </td>
+                                                                <td className="px-3 py-2.5">
+                                                                    <div className="flex flex-wrap gap-1">
+                                                                        {(Array.isArray(u.roles) ? u.roles : []).map((role) => (
+                                                                            <span
+                                                                                key={role}
+                                                                                className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold uppercase"
+                                                                            >
+                                                                                {role}
+                                                                            </span>
+                                                                        ))}
+                                                                    </div>
+                                                                </td>
+                                                                <td className="px-3 py-2.5 text-xs text-slate-700">
+                                                                    {u.email || <span className="text-slate-400 italic">No email</span>}
+                                                                </td>
+                                                                <td className="px-3 py-2.5 text-xs text-slate-700">
+                                                                    {u.phone || <span className="text-slate-400 italic">No phone</span>}
+                                                                </td>
+                                                            </tr>
+                                                        );
+                                                    })}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Recent Notification Delivery Logs */}
+                                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                                    <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
+                                        <h4 className="text-xs font-semibold text-slate-800">Recent Reminder Logs</h4>
+                                        <button
+                                            type="button"
+                                            onClick={fetchNotifConfigAndLogs}
+                                            className="text-[11px] font-semibold text-[var(--primary)] hover:underline cursor-pointer"
+                                        >
+                                            Refresh
+                                        </button>
+                                    </div>
+                                    {notifLogs.length === 0 ? (
+                                        <div className="p-6 text-center text-xs text-slate-400 italic">
+                                            No due-date reminder logs yet.
+                                        </div>
+                                    ) : (
+                                        <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                                            <table className="w-full text-left border-collapse">
+                                                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
+                                                    <tr>
+                                                        <th className="px-3 py-2">Sent At</th>
+                                                        <th className="px-3 py-2">Tax / Component</th>
+                                                        <th className="px-3 py-2">Bus</th>
+                                                        <th className="px-3 py-2">Due Date</th>
+                                                        <th className="px-3 py-2">Channel</th>
+                                                        <th className="px-3 py-2">Recipients</th>
+                                                        <th className="px-3 py-2">Status</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100 text-xs">
+                                                    {notifLogs.map((log) => (
+                                                        <tr key={log._id} className="hover:bg-slate-50">
+                                                            <td className="px-3 py-2 text-slate-500 whitespace-nowrap">
+                                                                {log.sentAt ? new Date(log.sentAt).toLocaleString() : '--'}
+                                                            </td>
+                                                            <td className="px-3 py-2 font-semibold text-slate-800">{log.taxName}</td>
+                                                            <td className="px-3 py-2 font-semibold text-slate-700 whitespace-nowrap">{log.busNumber}</td>
+                                                            <td className="px-3 py-2 whitespace-nowrap">{log.dueDate}</td>
+                                                            <td className="px-3 py-2 uppercase text-[10px] font-bold">{log.channel}</td>
+                                                            <td className="px-3 py-2 text-slate-600">
+                                                                {Array.isArray(log.recipients) && log.recipients.length > 0
+                                                                    ? log.recipients.join(', ')
+                                                                    : <span className="text-slate-400 italic">--</span>}
+                                                            </td>
+                                                            <td className="px-3 py-2 whitespace-nowrap">
+                                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                                    log.status === 'sent'
+                                                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                                        : log.status === 'failed'
+                                                                            ? 'bg-red-50 text-red-700 border-red-200'
+                                                                            : 'bg-amber-50 text-amber-700 border-amber-200'
+                                                                }`}>
+                                                                    {log.status}
+                                                                </span>
+                                                                {log.error && (
+                                                                    <p className="text-[10px] text-slate-500 mt-0.5">{log.error}</p>
+                                                                )}
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
                         );
                     })()}
@@ -2321,7 +2860,7 @@ const BusManagement = () => {
                                                         : <span className="text-slate-400 italic text-xs">--</span>}
                                                 </td>
                                                 <td className="px-3 py-2 text-xs text-slate-600 font-medium">
-                                                    <div className="flex items-center">
+                                <div className="flex items-center">
                                                         <Armchair size={14} className="text-slate-400 mr-2" />
                                                         {vehicle.capacity}
                                                     </div>
@@ -2562,7 +3101,7 @@ const BusManagement = () => {
                                                         : <span className="text-slate-400 italic text-xs">--</span>}
                                                 </td>
                                                 <td className="px-3 py-2 text-xs text-slate-600 font-medium">
-                                                    <div className="flex items-center">
+                                <div className="flex items-center">
                                                         <Armchair size={14} className="text-slate-400 mr-2" />
                                                         {bus.capacity}
                                                     </div>
@@ -2964,8 +3503,8 @@ const BusManagement = () => {
                     <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/70 space-y-3">
                         <div className="flex items-center justify-between gap-2">
                             <div>
-                                <label className="block text-sm font-semibold text-slate-800">Form Fields</label>
-                                <p className="text-[11px] text-slate-500">Add fields (e.g., Name as Text, Amount as Number) to display as a form on Taxes & Dues.</p>
+                                <label className="block text-sm font-semibold text-slate-800">Tax Fields</label>
+                                <p className="text-[11px] text-slate-500">Add fields (e.g., Name as Text, Amount as Number) to capture details for this tax/due.</p>
                             </div>
                             <button
                                 type="button"
@@ -2979,7 +3518,7 @@ const BusManagement = () => {
 
                         {(newTaxHeader.fields || []).length === 0 ? (
                             <p className="text-xs text-slate-400 italic text-center py-2">
-                                No form fields added yet. Click "Add Field" to define custom inputs.
+                                No tax fields added yet. Click "Add Field" to define custom inputs.
                             </p>
                         ) : (
                             <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
@@ -3046,6 +3585,230 @@ const BusManagement = () => {
                         )}
                     </div>
 
+                    {/* Due Date & Notification Settings */}
+                    <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/70 space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                            <div>
+                                <label htmlFor="hasDueDateHeader" className="block text-sm font-semibold text-slate-800 cursor-pointer">
+                                    Has Due Date
+                                </label>
+                                <p className="text-[11px] text-slate-500">
+                                    When enabled, buses attached to this component will require a due date.
+                                </p>
+                            </div>
+                            <input
+                                type="checkbox"
+                                id="hasDueDateHeader"
+                                checked={Boolean(newTaxHeader.hasDueDate)}
+                                onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setNewTaxHeader((prev) => ({
+                                        ...prev,
+                                        hasDueDate: checked,
+                                        dueNotification: {
+                                            ...prev.dueNotification,
+                                            enabled: checked ? prev.dueNotification?.enabled : false
+                                        }
+                                    }));
+                                }}
+                                className="w-4 h-4 mt-0.5 rounded border-slate-300 text-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)] cursor-pointer"
+                            />
+                        </div>
+
+                        {newTaxHeader.hasDueDate && (
+                            <div className="pt-3 border-t border-slate-200 space-y-3">
+                                <div className="flex items-start justify-between gap-3">
+                                    <div>
+                                        <label htmlFor="enableDueNotif" className="flex items-center gap-1.5 text-sm font-semibold text-slate-800 cursor-pointer">
+                                            <Bell size={14} className="text-[var(--primary)]" />
+                                            Enable Due Date Notifications
+                                        </label>
+                                        <p className="text-[11px] text-slate-500">
+                                            Automatically send reminders before the bus due date (runs daily at 9:00 AM IST).
+                                        </p>
+                                    </div>
+                                    <input
+                                        type="checkbox"
+                                        id="enableDueNotif"
+                                        checked={Boolean(newTaxHeader.dueNotification?.enabled)}
+                                        onChange={(e) =>
+                                            setNewTaxHeader((prev) => ({
+                                                ...prev,
+                                                dueNotification: {
+                                                    ...prev.dueNotification,
+                                                    enabled: e.target.checked
+                                                }
+                                            }))
+                                        }
+                                        className="w-4 h-4 mt-0.5 rounded border-slate-300 text-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)] cursor-pointer"
+                                    />
+                                </div>
+
+                                {newTaxHeader.dueNotification?.enabled && (
+                                    <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-3">
+                                        <div>
+                                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                Remind Before Due Date (days, comma-separated)
+                                            </label>
+                                            <input
+                                                type="text"
+                                                value={newTaxHeader.dueNotification?.remindBeforeDaysText ?? '7, 3, 1, 0'}
+                                                onChange={(e) =>
+                                                    setNewTaxHeader((prev) => ({
+                                                        ...prev,
+                                                        dueNotification: {
+                                                            ...prev.dueNotification,
+                                                            remindBeforeDaysText: e.target.value
+                                                        }
+                                                    }))
+                                                }
+                                                placeholder="e.g. 30, 15, 7, 3, 1, 0"
+                                                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                            />
+                                            <p className="text-[10px] text-slate-400 mt-1">
+                                                0 = on the due date itself. Example: 7, 3, 1, 0
+                                            </p>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-4">
+                                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={Boolean(newTaxHeader.dueNotification?.emailEnabled)}
+                                                    onChange={(e) =>
+                                                        setNewTaxHeader((prev) => ({
+                                                            ...prev,
+                                                            dueNotification: {
+                                                                ...prev.dueNotification,
+                                                                emailEnabled: e.target.checked
+                                                            }
+                                                        }))
+                                                    }
+                                                    className="w-3.5 h-3.5 rounded border-slate-300 text-[var(--primary)]"
+                                                />
+                                                <Mail size={12} className="text-slate-500" />
+                                                Email (Brevo)
+                                            </label>
+
+                                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={Boolean(newTaxHeader.dueNotification?.smsEnabled)}
+                                                    onChange={(e) =>
+                                                        setNewTaxHeader((prev) => ({
+                                                            ...prev,
+                                                            dueNotification: {
+                                                                ...prev.dueNotification,
+                                                                smsEnabled: e.target.checked
+                                                            }
+                                                        }))
+                                                    }
+                                                    className="w-3.5 h-3.5 rounded border-slate-300 text-[var(--primary)]"
+                                                />
+                                                SMS (BulkSMS)
+                                            </label>
+
+                                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={Boolean(newTaxHeader.dueNotification?.notifyOverdue)}
+                                                    onChange={(e) =>
+                                                        setNewTaxHeader((prev) => ({
+                                                            ...prev,
+                                                            dueNotification: {
+                                                                ...prev.dueNotification,
+                                                                notifyOverdue: e.target.checked
+                                                            }
+                                                        }))
+                                                    }
+                                                    className="w-3.5 h-3.5 rounded border-slate-300 text-[var(--primary)]"
+                                                />
+                                                Also notify if overdue
+                                            </label>
+                                        </div>
+
+                                        <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5">
+                                            Reminders are sent to the recipients selected in the <span className="font-semibold text-slate-800">Notification Service</span> tab.
+                                        </p>
+
+                                        {newTaxHeader.dueNotification?.emailEnabled && (
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                    Additional Recipient Emails (comma-separated)
+                                                </label>
+                                                <input
+                                                    type="text"
+                                                    value={newTaxHeader.dueNotification?.recipientEmailsText ?? ''}
+                                                    onChange={(e) =>
+                                                        setNewTaxHeader((prev) => ({
+                                                            ...prev,
+                                                            dueNotification: {
+                                                                ...prev.dueNotification,
+                                                                recipientEmailsText: e.target.value
+                                                            }
+                                                        }))
+                                                    }
+                                                    placeholder="e.g. transport@pydah.edu.in, accounts@pydah.edu.in"
+                                                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                />
+                                            </div>
+                                        )}
+
+                                        {newTaxHeader.dueNotification?.smsEnabled && (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                        SMS Template (DLT)
+                                                    </label>
+                                                    <select
+                                                        value={newTaxHeader.dueNotification?.smsTemplateId ?? ''}
+                                                        onChange={(e) =>
+                                                            setNewTaxHeader((prev) => ({
+                                                                ...prev,
+                                                                dueNotification: {
+                                                                    ...prev.dueNotification,
+                                                                    smsTemplateId: e.target.value
+                                                                }
+                                                            }))
+                                                        }
+                                                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                    >
+                                                        <option value="">Select SMS Template</option>
+                                                        {smsTemplates.map((tpl) => (
+                                                            <option key={tpl._id} value={tpl._id}>
+                                                                {tpl.name} ({tpl.dltTemplateId})
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                        Additional Phones (comma-separated)
+                                                    </label>
+                                                    <input
+                                                        type="text"
+                                                        value={newTaxHeader.dueNotification?.recipientPhonesText ?? ''}
+                                                        onChange={(e) =>
+                                                            setNewTaxHeader((prev) => ({
+                                                                ...prev,
+                                                                dueNotification: {
+                                                                    ...prev.dueNotification,
+                                                                    recipientPhonesText: e.target.value
+                                                                }
+                                                            }))
+                                                        }
+                                                        placeholder="e.g. 9876543210"
+                                                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                    />
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
                     <div className="flex items-center">
                         <input
                             type="checkbox"
@@ -3077,7 +3840,7 @@ const BusManagement = () => {
                         <div className="mt-5 pt-5 border-t border-slate-200 space-y-4">
                             <div>
                                 <h4 className="text-sm font-semibold text-slate-800">
-                                    {editingHeader.taxName} — Form & Entries
+                                    {editingHeader.taxName} — Entries
                                 </h4>
                                 <p className="text-xs text-slate-500 mt-0.5">
                                     Fill out the configured fields below to record and view entries.
@@ -3270,7 +4033,7 @@ const BusManagement = () => {
                     setIsAttachFormsModalOpen(false);
                     setAssignFormsFeedback({ text: '', type: '' });
                 }}
-                title="Attach Forms to Bus"
+                title="Attach Taxes & Dues to Bus"
                 maxWidth="max-w-3xl"
             >
                 {(() => {
@@ -3338,7 +4101,7 @@ const BusManagement = () => {
                                                     <span className={`font-bold truncate ${isSelected ? 'text-[var(--primary)]' : 'text-slate-800'}`}>{busItem.busNumber}</span>
                                                 </div>
                                                 <span className="text-[10px] font-semibold text-slate-500 shrink-0">
-                                                    {busItem.attachedForms.length} {busItem.attachedForms.length === 1 ? 'form' : 'forms'}
+                                                    {busItem.attachedForms.length} {busItem.attachedForms.length === 1 ? 'tax/due' : 'taxes & dues'}
                                                 </span>
                                             </button>
                                         );
@@ -3351,7 +4114,7 @@ const BusManagement = () => {
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div>
                                         <h4 className="text-xs font-bold text-slate-800">
-                                            2. Select Forms from All Forms ({selectedFormCount} selected)
+                                            2. Select Taxes &amp; Dues ({selectedFormCount} selected)
                                         </h4>
                                         <p className="text-[11px] text-slate-500">Pick forms and fill their configured fields for the selected bus.</p>
                                     </div>
@@ -3374,13 +4137,13 @@ const BusManagement = () => {
                                         className="px-2 py-1 rounded-md bg-white border border-blue-200 hover:bg-blue-50 text-[var(--primary)] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                                     >
                                         {taxHeaders.length > 0 && taxHeaders.every((h) => Object.prototype.hasOwnProperty.call(assignSelectedFormDueDates, h._id))
-                                            ? 'Uncheck All Forms'
-                                            : 'Select All Forms'}
+                                            ? 'Uncheck All'
+                                            : 'Select All'}
                                     </button>
                                 </div>
 
                                 {taxHeaders.length === 0 ? (
-                                    <p className="text-xs text-slate-400 italic py-2">No forms created yet in All Forms.</p>
+                                    <p className="text-xs text-slate-400 italic py-2">No taxes &amp; dues created yet.</p>
                                 ) : (
                                     <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
                                         {taxHeaders.map((header) => {
@@ -3419,7 +4182,32 @@ const BusManagement = () => {
                                                             className="w-3.5 h-3.5 rounded border-slate-300 text-[var(--primary)] focus:ring-[var(--primary)]"
                                                         />
                                                         <span>{header.taxName}</span>
+                                                        {header.hasDueDate && (
+                                                            <span className="ml-auto px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-semibold">
+                                                                Due Date Required
+                                                            </span>
+                                                        )}
                                                     </label>
+
+                                                    {isFormChecked && header.hasDueDate && (
+                                                        <div className="pt-2 border-t border-slate-100">
+                                                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                                                Due Date <span className="text-red-500">*</span>
+                                                            </label>
+                                                            <input
+                                                                type="date"
+                                                                required
+                                                                value={assignSelectedFormDueDates[header._id] || ''}
+                                                                onChange={(e) =>
+                                                                    setAssignSelectedFormDueDates((prev) => ({
+                                                                        ...prev,
+                                                                        [header._id]: e.target.value
+                                                                    }))
+                                                                }
+                                                                className="w-full sm:w-56 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                            />
+                                                        </div>
+                                                    )}
 
                                                     {isFormChecked && headerFields.length > 0 && (
                                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
@@ -3480,7 +4268,7 @@ const BusManagement = () => {
                                 >
                                     {assignFormsSubmitting
                                         ? 'Applying...'
-                                        : `Apply ${selectedFormCount || ''} Form${selectedFormCount === 1 ? '' : 's'} to ${selectedBusItem ? selectedBusItem.busNumber : 'Bus'}`}
+                                        : `Apply ${selectedFormCount || ''} Tax${selectedFormCount === 1 ? '' : 'es'} to ${selectedBusItem ? selectedBusItem.busNumber : 'Bus'}`}
                                 </button>
                             </div>
                         </div>
@@ -3494,7 +4282,7 @@ const BusManagement = () => {
                 onClose={() => setBusFormsModalBusKey('')}
                 title={(() => {
                     const item = busWiseRegistry.find((b) => b.busKey === busFormsModalBusKey);
-                    return item ? `${item.busNumber} — Attached Forms` : 'Attached Forms';
+                    return item ? `${item.busNumber} — Attached Taxes & Dues` : 'Attached Taxes & Dues';
                 })()}
                 maxWidth="max-w-3xl"
             >
@@ -3506,13 +4294,13 @@ const BusManagement = () => {
                         <div className="space-y-4">
                             {busWiseEntriesLoading && (
                                 <div className="py-4">
-                                    <Loader text="Loading attached form entries..." />
+                                    <Loader text="Loading attached tax entries..." />
                                 </div>
                             )}
 
                             {modalBusItem.attachedForms.length === 0 ? (
                                 <div className="py-8 text-center text-xs text-slate-500">
-                                    No forms attached to this bus.
+                                    No taxes &amp; dues attached to this bus.
                                 </div>
                             ) : (
                                 modalBusItem.attachedForms.map(({ header, assignment }, formIdx) => {
@@ -3540,7 +4328,7 @@ const BusManagement = () => {
                                                 <div className="flex items-center gap-2 flex-wrap">
                                                     {modalBusItem.attachedForms.length > 1 && (
                                                         <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-700 text-[10px] font-bold">
-                                                            Form {formIdx + 1} of {modalBusItem.attachedForms.length}
+                                                            Tax {formIdx + 1} of {modalBusItem.attachedForms.length}
                                                         </span>
                                                     )}
                                                     <h5 className="text-xs font-bold text-slate-800">{header.taxName}</h5>
@@ -3550,11 +4338,21 @@ const BusManagement = () => {
                                                         </span>
                                                     )}
                                                 </div>
-                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                                    header.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                                                }`}>
-                                                    {header.isActive ? 'Active' : 'Inactive'}
-                                                </span>
+                                                <div className="flex items-center gap-2">
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                                        header.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                                                    }`}>
+                                                        {header.isActive ? 'Active' : 'Inactive'}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDetachFormFromBus(header, modalBusItem)}
+                                                        className="px-2 py-0.5 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-semibold cursor-pointer transition-colors"
+                                                        title={`Detach ${header.taxName} from ${modalBusItem.busNumber}`}
+                                                    >
+                                                        Detach
+                                                    </button>
+                                                </div>
                                             </div>
 
                                             <div className="p-4 space-y-4">
@@ -3566,17 +4364,20 @@ const BusManagement = () => {
                                                     className="space-y-3"
                                                 >
                                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                                        <div>
-                                                            <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                                                Due Date
-                                                            </label>
-                                                            <input
-                                                                type="date"
-                                                                value={effectiveDueDate}
-                                                                onChange={(e) => updateBusWiseDraft(header._id, { dueDate: e.target.value })}
-                                                                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
-                                                            />
-                                                        </div>
+                                                        {(header.hasDueDate || effectiveDueDate) && (
+                                                            <div>
+                                                                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                                    Due Date {header.hasDueDate && <span className="text-red-500">*</span>}
+                                                                </label>
+                                                                <input
+                                                                    type="date"
+                                                                    required={Boolean(header.hasDueDate)}
+                                                                    value={effectiveDueDate}
+                                                                    onChange={(e) => updateBusWiseDraft(header._id, { dueDate: e.target.value })}
+                                                                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                                />
+                                                            </div>
+                                                        )}
                                                         {headerFields.map((field) => {
                                                             const val = draft.values?.[field.key] ?? '';
                                                             return (

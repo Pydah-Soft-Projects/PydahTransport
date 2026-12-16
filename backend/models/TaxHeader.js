@@ -89,6 +89,51 @@ const taxHeaderSchema = new mongoose.Schema({
         type: Boolean,
         default: true
     },
+    hasDueDate: {
+        type: Boolean,
+        default: false
+    },
+    dueNotification: {
+        enabled: {
+            type: Boolean,
+            default: false
+        },
+        remindBeforeDays: {
+            type: [Number],
+            default: [7, 3, 1, 0]
+        },
+        notifyOverdue: {
+            type: Boolean,
+            default: false
+        },
+        channels: {
+            email: {
+                type: Boolean,
+                default: true
+            },
+            sms: {
+                type: Boolean,
+                default: false
+            }
+        },
+        recipientEmails: {
+            type: [String],
+            default: []
+        },
+        recipientPhones: {
+            type: [String],
+            default: []
+        },
+        notifyAllAdmins: {
+            type: Boolean,
+            default: true
+        },
+        smsTemplateId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'SmsTemplate',
+            default: null
+        }
+    },
     fields: {
         type: [taxHeaderFieldSchema],
         default: []

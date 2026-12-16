@@ -8,6 +8,7 @@ const { connectDB, connectFeeDB, connectEmployeeDB } = require('./config/db');
 const { expireStaffTransportRequests } = require('./jobs/expireStaffTransportRequests');
 const { expireStudentTransportRequests } = require('./jobs/expireStudentTransportRequests');
 const { unassignLeftBusStaff } = require('./jobs/unassignLeftBusStaff');
+const { runTaxDueNotifications } = require('./services/taxDueNotificationService');
 
 const app = express();
 
@@ -95,6 +96,25 @@ startDbs()
         });
  
         console.log('[Cron] Expiry jobs scheduled — runs daily at 02:00 AM IST');
+
+        // ── Daily Tax Due-Date Reminder Notifications ──────────────────────────
+        // Runs every morning at 9:00 AM IST.
+        cron.schedule('0 9 * * *', async () => {
+            console.log('[Cron] Running daily tax due-date notification check...');
+            const summary = await runTaxDueNotifications();
+            console.log('[Cron] Tax due notification summary:', JSON.stringify({
+                date: summary.date,
+                checkedHeaders: summary.checkedHeaders,
+                sentCount: summary.sentCount,
+                failedCount: summary.failedCount,
+                skippedCount: summary.skippedCount,
+            }));
+        }, {
+            scheduled: true,
+            timezone: 'Asia/Kolkata'
+        });
+
+        console.log('[Cron] Tax due-date notifications scheduled — runs daily at 09:00 AM IST');
 
         // ── GPS Reports Background Ingestion Engine ─────────────────────────────
         initGpsSyncWorker();
