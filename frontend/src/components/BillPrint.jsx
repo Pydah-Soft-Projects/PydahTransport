@@ -92,8 +92,7 @@ const BillPrint = ({ billData, vendor, bus }) => {
     return (
         <div id="printable-bill" className="bg-white text-black font-sans max-w-5xl mx-auto p-10 min-h-screen">
             <div className="text-center border-b-2 border-black pb-4 mb-6">
-                <h1 className="text-2xl font-bold uppercase tracking-wide">Campo Transport</h1>
-                <p className="text-sm font-semibold mt-1">Vehicle Maintenance & Spares Bill</p>
+                <h1 className="text-xl font-bold uppercase tracking-wide">Vehicle Maintenance & Spares Bill</h1>
             </div>
 
             <div className="grid grid-cols-2 gap-6 mb-6 text-sm">
@@ -227,7 +226,7 @@ const BillPrint = ({ billData, vendor, bus }) => {
                         billData.taxes.map((tax, idx) => (
                             <div key={idx} className="text-right whitespace-nowrap">
                                 <span className="font-bold">{tax.name} @{tax.rate}%:</span>{' '}
-                                <span>₹{formatCurrency((subtotal - discountTotal) * tax.rate / 100)}</span>
+                                <span>₹{formatCurrency(subtotal * tax.rate / 100)}</span>
                             </div>
                         ))
                     )}
@@ -276,6 +275,10 @@ const BillPrint = ({ billData, vendor, bus }) => {
                 <div className="border-t border-black pt-2">Receiver Signature</div>
                 <div className="border-t border-black pt-2">Fleet Manager</div>
                 <div className="border-t border-black pt-2">Authorized Signatory</div>
+            </div>
+
+            <div className="mt-8 border-t border-black pt-2 text-center text-[11px] font-semibold text-gray-600">
+                Powered by Campo
             </div>
 
             <style type="text/css" media="print">

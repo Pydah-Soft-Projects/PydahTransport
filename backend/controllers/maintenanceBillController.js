@@ -142,6 +142,8 @@ const normalizeIncomingLines = (items = []) => {
             uom: raw.uom || '',
             discountAmount: toNumber(raw.discountAmount, 0),
             discountPercent: toNumber(raw.discountPercent, 0),
+            gstPercent: toNumber(raw.gstPercent, 0),
+            taxes: Array.isArray(raw.taxes) ? raw.taxes : undefined,
             tyrePosition: raw.tyrePosition || null,
             kmReading: raw.kmReading || 0,
             tyreType: raw.tyreType || '',

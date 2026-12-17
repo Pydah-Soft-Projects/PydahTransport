@@ -1193,6 +1193,7 @@ const RaiseBill = () => {
             
             // Trigger print dialog
             if (printableBill) {
+                setPrintBill(printableBill);
                 await handlePrint(printableBill);
             }
         } catch (error) {
@@ -2841,6 +2842,22 @@ const RaiseBill = () => {
                                     }
                                 </span>
                             </div>
+                            <div className="flex justify-between border-t border-slate-200 pt-2">
+                                <span>Sub Total:</span>
+                                <span className="text-slate-800 font-bold">₹{formatCurrency(billTotals.subtotal)}</span>
+                            </div>
+                            {(billTotals.discountTotal || 0) > 0 && (
+                                <div className="flex justify-between text-red-600 font-semibold">
+                                    <span>Discount:</span>
+                                    <span>- ₹{formatCurrency(billTotals.discountTotal)}</span>
+                                </div>
+                            )}
+                            {(billTotals.taxTotal ?? billTotals.gstTotal ?? 0) > 0 && (
+                                <div className="flex justify-between">
+                                    <span>Total Tax (GST):</span>
+                                    <span className="text-slate-800 font-bold">₹{formatCurrency(billTotals.taxTotal ?? billTotals.gstTotal ?? 0)}</span>
+                                </div>
+                            )}
                             {billTotals.insuranceClaimAmount > 0 && (
                                 <div className="flex justify-between text-slate-500 font-semibold">
                                     <span>Invoice Total:</span>
