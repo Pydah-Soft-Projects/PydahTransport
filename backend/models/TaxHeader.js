@@ -40,6 +40,22 @@ const taxHeaderBusAssignmentSchema = new mongoose.Schema({
     dueDate: {
         type: String,
         default: ''
+    },
+    fromDate: {
+        type: String,
+        default: ''
+    },
+    toDate: {
+        type: String,
+        default: ''
+    },
+    documentUrl: {
+        type: String,
+        default: ''
+    },
+    documentName: {
+        type: String,
+        default: ''
     }
 }, { _id: false });
 
@@ -55,6 +71,22 @@ const taxDueEntrySchema = new mongoose.Schema({
         trim: true
     },
     dueDate: {
+        type: String,
+        default: ''
+    },
+    fromDate: {
+        type: String,
+        default: ''
+    },
+    toDate: {
+        type: String,
+        default: ''
+    },
+    documentUrl: {
+        type: String,
+        default: ''
+    },
+    documentName: {
         type: String,
         default: ''
     },
@@ -92,6 +124,14 @@ const taxHeaderSchema = new mongoose.Schema({
     hasDueDate: {
         type: Boolean,
         default: false
+    },
+    fromDate: {
+        type: String,
+        default: ''
+    },
+    toDate: {
+        type: String,
+        default: ''
     },
     dueNotification: {
         enabled: {

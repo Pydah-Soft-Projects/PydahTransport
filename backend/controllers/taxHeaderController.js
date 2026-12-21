@@ -95,7 +95,11 @@ const normalizeBusAssignments = (rawAssignments) => {
         cleaned.push({
             busId,
             busNumber,
-            dueDate: item.dueDate ? String(item.dueDate).trim() : ''
+            dueDate: item.dueDate ? String(item.dueDate).trim() : '',
+            fromDate: item.fromDate ? String(item.fromDate).trim() : '',
+            toDate: item.toDate ? String(item.toDate).trim() : '',
+            documentUrl: item.documentUrl ? String(item.documentUrl).trim() : '',
+            documentName: item.documentName ? String(item.documentName).trim() : ''
         });
     }
 
@@ -150,7 +154,7 @@ const getTaxHeaders = async (req, res) => {
 // @access  Private/Admin
 const createTaxHeader = async (req, res) => {
     try {
-        const { taxName, description, defaultAmount, isActive, hasDueDate, dueNotification, fields, busAssignments } = req.body;
+        const { taxName, description, defaultAmount, isActive, hasDueDate, fromDate, toDate, dueNotification, fields, busAssignments } = req.body;
 
         if (!taxName || !taxName.trim()) {
             return res.status(400).json({ message: 'Tax name is required' });
@@ -175,6 +179,8 @@ const createTaxHeader = async (req, res) => {
             defaultAmount: defaultAmount ? parseFloat(defaultAmount) : 0,
             isActive: isActive !== undefined ? isActive : true,
             hasDueDate: hasDue,
+            fromDate: fromDate ? String(fromDate).trim() : '',
+            toDate: toDate ? String(toDate).trim() : '',
             dueNotification: normalizedNotif,
             fields: normalizeFields(fields),
             busAssignments: normalizeBusAssignments(busAssignments)
@@ -199,7 +205,7 @@ const updateTaxHeader = async (req, res) => {
             return res.status(404).json({ message: 'Tax header not found' });
         }
 
-        const { taxName, description, defaultAmount, isActive, hasDueDate, dueNotification, fields, busAssignments } = req.body;
+        const { taxName, description, defaultAmount, isActive, hasDueDate, fromDate, toDate, dueNotification, fields, busAssignments } = req.body;
 
         if (taxName && taxName.trim() && taxName.trim() !== taxHeader.taxName) {
             const existingTaxHeader = await TaxHeader.findOne({ 
@@ -231,6 +237,14 @@ const updateTaxHeader = async (req, res) => {
             if (!taxHeader.hasDueDate && taxHeader.dueNotification) {
                 taxHeader.dueNotification.enabled = false;
             }
+        }
+
+        if (fromDate !== undefined) {
+            taxHeader.fromDate = fromDate ? String(fromDate).trim() : '';
+        }
+
+        if (toDate !== undefined) {
+            taxHeader.toDate = toDate ? String(toDate).trim() : '';
         }
 
         if (dueNotification !== undefined) {
@@ -316,6 +330,10 @@ const createTaxHeaderEntry = async (req, res) => {
             busId: req.body.busId || null,
             busNumber: rawBusNumber,
             dueDate: req.body.dueDate ? String(req.body.dueDate).trim() : '',
+            fromDate: req.body.fromDate ? String(req.body.fromDate).trim() : '',
+            toDate: req.body.toDate ? String(req.body.toDate).trim() : '',
+            documentUrl: req.body.documentUrl ? String(req.body.documentUrl).trim() : '',
+            documentName: req.body.documentName ? String(req.body.documentName).trim() : '',
             values,
             submittedBy: req.user?.name || req.user?.username || ''
         });
@@ -357,6 +375,10 @@ const updateTaxHeaderEntry = async (req, res) => {
         if (req.body.busId !== undefined) entry.busId = req.body.busId || null;
         if (req.body.busNumber !== undefined) entry.busNumber = req.body.busNumber ? String(req.body.busNumber).trim() : '';
         if (req.body.dueDate !== undefined) entry.dueDate = req.body.dueDate ? String(req.body.dueDate).trim() : '';
+        if (req.body.fromDate !== undefined) entry.fromDate = req.body.fromDate ? String(req.body.fromDate).trim() : '';
+        if (req.body.toDate !== undefined) entry.toDate = req.body.toDate ? String(req.body.toDate).trim() : '';
+        if (req.body.documentUrl !== undefined) entry.documentUrl = req.body.documentUrl ? String(req.body.documentUrl).trim() : '';
+        if (req.body.documentName !== undefined) entry.documentName = req.body.documentName ? String(req.body.documentName).trim() : '';
 
         await taxHeader.save();
         res.json(entry);
