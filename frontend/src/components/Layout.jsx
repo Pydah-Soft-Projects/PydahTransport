@@ -99,7 +99,19 @@ const Layout = ({ children, title }) => {
         {
             title: 'MANAGEMENT',
             items: [
-                { path: '/buses', label: 'Vehicle Management', permission: 'bus_management', icon: <Bus size={20} /> },
+                {
+                    key: 'bus_management',
+                    label: 'Vehicle Management',
+                    icon: <Bus size={20} />,
+                    permission: 'bus_management',
+                    children: [
+                        { path: '/buses?tab=buses', label: 'Buses', icon: <Bus size={16} /> },
+                        { path: '/buses?tab=otherVehicles', label: 'Other Vehicles', icon: <Truck size={16} /> },
+                        { path: '/buses?tab=staffMapping', label: 'Bus–Staff Assignment', icon: <UserCog size={16} /> },
+                        { path: '/buses?tab=staff', label: 'Staff Directory', icon: <Users size={16} /> },
+                        { path: '/buses?tab=taxHeaders', label: 'Taxes & Dues', icon: <FileText size={16} /> },
+                    ]
+                },
                 {
                     key: 'route_management',
                     label: 'Route Management',
@@ -473,7 +485,13 @@ const Layout = ({ children, title }) => {
         }
         if (basePath === '/inspection-reports') return 'Inspection Reports';
         if (basePath === '/dashboard') return 'Dashboard';
-        if (basePath === '/buses') return 'Vehicle Management';
+        if (basePath === '/buses') {
+            if (tabParam === 'otherVehicles') return 'Other Vehicles';
+            if (tabParam === 'staffMapping' || tabParam === 'mapping') return 'Bus–Staff Assignment';
+            if (tabParam === 'staff') return 'Staff Directory';
+            if (tabParam === 'taxHeaders') return 'Taxes & Dues';
+            return 'Buses';
+        }
         if (basePath.startsWith('/buses/')) return 'Bus Details';
         if (basePath.startsWith('/other-vehicles/')) return 'Vehicle Details';
         if (basePath === '/fleet') return 'Fleet & Passengers';

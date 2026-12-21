@@ -92,12 +92,20 @@ const normalizeBusAssignments = (rawAssignments) => {
         const busNumber = item.busNumber ? String(item.busNumber).trim() : '';
         if (!busId || !busNumber || seen.has(busId)) continue;
         seen.add(busId);
+        const fromDate = item.fromDate ? String(item.fromDate).trim() : '';
+        const toDate = item.toDate ? String(item.toDate).trim() : '';
+        const dueDate = (item.dueDate ? String(item.dueDate).trim() : '') || toDate;
+        const rawPrice = item.price;
+        const parsedPrice = rawPrice !== undefined && rawPrice !== null && rawPrice !== '' && Number.isFinite(Number(rawPrice))
+            ? Number(rawPrice)
+            : null;
         cleaned.push({
             busId,
             busNumber,
-            dueDate: item.dueDate ? String(item.dueDate).trim() : '',
-            fromDate: item.fromDate ? String(item.fromDate).trim() : '',
-            toDate: item.toDate ? String(item.toDate).trim() : '',
+            dueDate,
+            fromDate,
+            toDate,
+            price: parsedPrice,
             documentUrl: item.documentUrl ? String(item.documentUrl).trim() : '',
             documentName: item.documentName ? String(item.documentName).trim() : ''
         });
@@ -326,12 +334,20 @@ const createTaxHeaderEntry = async (req, res) => {
             return res.status(400).json({ message: error });
         }
 
+        const toDateVal = req.body.toDate ? String(req.body.toDate).trim() : '';
+        const dueDateVal = (req.body.dueDate ? String(req.body.dueDate).trim() : '') || toDateVal;
+        const rawPrice = req.body.price;
+        const parsedPrice = rawPrice !== undefined && rawPrice !== null && rawPrice !== '' && Number.isFinite(Number(rawPrice))
+            ? Number(rawPrice)
+            : null;
+
         taxHeader.entries.push({
             busId: req.body.busId || null,
             busNumber: rawBusNumber,
-            dueDate: req.body.dueDate ? String(req.body.dueDate).trim() : '',
+            dueDate: dueDateVal,
             fromDate: req.body.fromDate ? String(req.body.fromDate).trim() : '',
-            toDate: req.body.toDate ? String(req.body.toDate).trim() : '',
+            toDate: toDateVal,
+            price: parsedPrice,
             documentUrl: req.body.documentUrl ? String(req.body.documentUrl).trim() : '',
             documentName: req.body.documentName ? String(req.body.documentName).trim() : '',
             values,
@@ -376,7 +392,16 @@ const updateTaxHeaderEntry = async (req, res) => {
         if (req.body.busNumber !== undefined) entry.busNumber = req.body.busNumber ? String(req.body.busNumber).trim() : '';
         if (req.body.dueDate !== undefined) entry.dueDate = req.body.dueDate ? String(req.body.dueDate).trim() : '';
         if (req.body.fromDate !== undefined) entry.fromDate = req.body.fromDate ? String(req.body.fromDate).trim() : '';
-        if (req.body.toDate !== undefined) entry.toDate = req.body.toDate ? String(req.body.toDate).trim() : '';
+        if (req.body.toDate !== undefined) {
+            entry.toDate = req.body.toDate ? String(req.body.toDate).trim() : '';
+            if (!entry.dueDate && entry.toDate) entry.dueDate = entry.toDate;
+        }
+        if (req.body.price !== undefined) {
+            const rawPrice = req.body.price;
+            entry.price = rawPrice !== null && rawPrice !== '' && Number.isFinite(Number(rawPrice))
+                ? Number(rawPrice)
+                : null;
+        }
         if (req.body.documentUrl !== undefined) entry.documentUrl = req.body.documentUrl ? String(req.body.documentUrl).trim() : '';
         if (req.body.documentName !== undefined) entry.documentName = req.body.documentName ? String(req.body.documentName).trim() : '';
 

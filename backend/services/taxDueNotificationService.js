@@ -148,7 +148,7 @@ const runTaxDueNotifications = async ({ taxHeaderId = null } = {}) => {
             const assignments = Array.isArray(header.busAssignments) ? header.busAssignments : [];
             for (const assignment of assignments) {
                 summary.checkedAssignments += 1;
-                const dueDate = String(assignment.dueDate || '').trim();
+                const dueDate = String(assignment.dueDate || assignment.toDate || '').trim();
                 const dueMs = parseUtcMidnightMs(dueDate);
                 if (!dueMs) continue;
 

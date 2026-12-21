@@ -128,9 +128,15 @@ const BusManagement = () => {
     const tabParam = searchParams.get('tab');
     const filterParam = searchParams.get('filter');
 
-    const [activeTab, setActiveTab] = useState(
-        tabParam === 'staffMapping' || tabParam === 'mapping' ? TABS.staffMapping : TABS.buses
-    );
+    const getTabFromParam = (param) => {
+        if (param === 'otherVehicles') return TABS.otherVehicles;
+        if (param === 'staffMapping' || param === 'mapping') return TABS.staffMapping;
+        if (param === 'staff') return TABS.staff;
+        if (param === 'taxHeaders') return TABS.taxHeaders;
+        return TABS.buses;
+    };
+
+    const [activeTab, setActiveTab] = useState(() => getTabFromParam(tabParam));
     const [staffSubTab, setStaffSubTab] = useState('drivers');
     const [staffAssignmentFilter, setStaffAssignmentFilter] = useState(
         filterParam || 'all'
@@ -139,8 +145,8 @@ const BusManagement = () => {
     const mobileMenuRef = useRef(null);
 
     useEffect(() => {
-        if (tabParam === 'staffMapping' || tabParam === 'mapping') {
-            setActiveTab(TABS.staffMapping);
+        if (tabParam) {
+            setActiveTab(getTabFromParam(tabParam));
         }
         if (filterParam) {
             setStaffAssignmentFilter(filterParam);
@@ -249,7 +255,7 @@ const BusManagement = () => {
 
     // Pagination State
     const [currentPage, setCurrentPage] = useState(1);
-    const itemsPerPage = 10;
+    const itemsPerPage = 15;
 
     useEffect(() => {
         setCurrentPage(1);
@@ -1349,7 +1355,7 @@ const BusManagement = () => {
 
     const updateBusWiseDraft = (headerId, updater) => {
         setBusWiseDraftByHeader((prev) => {
-            const current = prev[headerId] || { values: {}, dueDate: undefined, fromDate: undefined, toDate: undefined, documentUrl: undefined, documentName: undefined, editingEntryId: null, feedback: { text: '', type: '' } };
+            const current = prev[headerId] || { values: {}, dueDate: undefined, fromDate: undefined, toDate: undefined, price: undefined, documentUrl: undefined, documentName: undefined, editingEntryId: null, feedback: { text: '', type: '' } };
             const next = typeof updater === 'function' ? updater(current) : { ...current, ...updater };
             return { ...prev, [headerId]: next };
         });
@@ -1390,6 +1396,10 @@ const BusManagement = () => {
         const effectiveFromDate = draft.fromDate !== undefined ? draft.fromDate : (assignment?.fromDate || '');
         const effectiveToDate = draft.toDate !== undefined ? draft.toDate : (assignment?.toDate || assignment?.dueDate || '');
         const effectiveDueDate = draft.dueDate !== undefined ? draft.dueDate : (effectiveToDate || assignment?.dueDate || '');
+        const effectivePriceRaw = draft.price !== undefined ? draft.price : (assignment?.price ?? header?.defaultAmount ?? '');
+        const parsedPrice = effectivePriceRaw !== '' && effectivePriceRaw !== null && effectivePriceRaw !== undefined && Number.isFinite(Number(effectivePriceRaw))
+            ? Number(effectivePriceRaw)
+            : null;
         const effectiveDocUrl = draft.documentUrl !== undefined ? draft.documentUrl : (assignment?.documentUrl || '');
         const effectiveDocName = draft.documentName !== undefined ? draft.documentName : (assignment?.documentName || '');
         updateBusWiseDraft(header._id, { feedback: { text: '', type: '' } });
@@ -1408,6 +1418,7 @@ const BusManagement = () => {
                     dueDate: effectiveDueDate,
                     fromDate: effectiveFromDate,
                     toDate: effectiveToDate,
+                    price: parsedPrice,
                     documentUrl: effectiveDocUrl,
                     documentName: effectiveDocName,
                     values: draft.values || {}
@@ -1420,6 +1431,7 @@ const BusManagement = () => {
                     dueDate: undefined,
                     fromDate: undefined,
                     toDate: undefined,
+                    price: undefined,
                     documentUrl: undefined,
                     documentName: undefined,
                     editingEntryId: null,
@@ -1428,7 +1440,7 @@ const BusManagement = () => {
                         type: 'success'
                     }
                 });
-                if (draft.fromDate !== undefined || draft.toDate !== undefined || draft.dueDate !== undefined || draft.documentUrl !== undefined) {
+                if (draft.fromDate !== undefined || draft.toDate !== undefined || draft.dueDate !== undefined || draft.price !== undefined || draft.documentUrl !== undefined) {
                     const nextAssignments = (Array.isArray(header.busAssignments) ? header.busAssignments : []).map((a) => {
                         const aId = String(a.busId && typeof a.busId === 'object' ? a.busId._id : a.busId);
                         if (aId === String(busItem.busId) || a.busNumber === busItem.busNumber) {
@@ -1438,6 +1450,7 @@ const BusManagement = () => {
                                 dueDate: effectiveDueDate,
                                 fromDate: effectiveFromDate,
                                 toDate: effectiveToDate,
+                                price: parsedPrice,
                                 documentUrl: effectiveDocUrl,
                                 documentName: effectiveDocName
                             };
@@ -1448,6 +1461,7 @@ const BusManagement = () => {
                             dueDate: a.dueDate || '',
                             fromDate: a.fromDate || '',
                             toDate: a.toDate || '',
+                            price: a.price ?? null,
                             documentUrl: a.documentUrl || '',
                             documentName: a.documentName || ''
                         };
@@ -1482,6 +1496,7 @@ const BusManagement = () => {
             dueDate: entry.dueDate || '',
             fromDate: entry.fromDate || '',
             toDate: entry.toDate || entry.dueDate || '',
+            price: entry.price !== undefined && entry.price !== null ? String(entry.price) : '',
             documentUrl: entry.documentUrl || '',
             documentName: entry.documentName || '',
             feedback: { text: '', type: '' }
@@ -1549,6 +1564,10 @@ const BusManagement = () => {
                 const fromDateToSet = String(meta.fromDate || '').trim();
                 const toDateToSet = String(meta.toDate || '').trim();
                 const dueDateToSet = toDateToSet || assignSelectedFormDueDates[headerId] || '';
+                const rawPriceToSet = meta.price !== undefined ? meta.price : (header.defaultAmount ?? '');
+                const parsedPriceToSet = rawPriceToSet !== '' && rawPriceToSet !== null && rawPriceToSet !== undefined && Number.isFinite(Number(rawPriceToSet))
+                    ? Number(rawPriceToSet)
+                    : null;
                 const documentUrlToSet = String(meta.documentUrl || '').trim();
                 const documentNameToSet = String(meta.documentName || '').trim();
 
@@ -1561,6 +1580,7 @@ const BusManagement = () => {
                             dueDate: a.dueDate || '',
                             fromDate: a.fromDate || '',
                             toDate: a.toDate || '',
+                            price: a.price ?? null,
                             documentUrl: a.documentUrl || '',
                             documentName: a.documentName || ''
                         }
@@ -1577,6 +1597,7 @@ const BusManagement = () => {
                         dueDate: dueDateToSet || existing?.dueDate || '',
                         fromDate: fromDateToSet || existing?.fromDate || '',
                         toDate: toDateToSet || existing?.toDate || '',
+                        price: parsedPriceToSet !== null ? parsedPriceToSet : (existing?.price ?? null),
                         documentUrl: documentUrlToSet || existing?.documentUrl || '',
                         documentName: documentNameToSet || existing?.documentName || ''
                     });
@@ -1598,7 +1619,7 @@ const BusManagement = () => {
                 const hasFilledValues = Object.values(fieldValues).some(
                     (v) => v !== undefined && v !== null && String(v).trim() !== ''
                 );
-                if (hasFilledValues || fromDateToSet || toDateToSet || documentUrlToSet) {
+                if (hasFilledValues || fromDateToSet || toDateToSet || documentUrlToSet || parsedPriceToSet !== null) {
                     await Promise.all(
                         targetBuses.map(async (busItem) => {
                             const entryRes = await apiFetch(`${API}/tax-headers/${header._id}/entries`, {
@@ -1610,6 +1631,7 @@ const BusManagement = () => {
                                     dueDate: dueDateToSet,
                                     fromDate: fromDateToSet,
                                     toDate: toDateToSet,
+                                    price: parsedPriceToSet,
                                     documentUrl: documentUrlToSet,
                                     documentName: documentNameToSet,
                                     values: fieldValues
@@ -1654,7 +1676,12 @@ const BusManagement = () => {
                 .map((a) => ({
                     busId: String(a.busId && typeof a.busId === 'object' ? a.busId._id : a.busId),
                     busNumber: a.busNumber,
-                    dueDate: a.dueDate || ''
+                    dueDate: a.dueDate || '',
+                    fromDate: a.fromDate || '',
+                    toDate: a.toDate || '',
+                    price: a.price ?? null,
+                    documentUrl: a.documentUrl || '',
+                    documentName: a.documentName || ''
                 }));
 
             const res = await apiFetch(`${API}/tax-headers/${header._id}`, {
@@ -1967,49 +1994,6 @@ const BusManagement = () => {
                         )}
                     </div>
                 )}
-            </div>
-
-            {/* Desktop Tabs */}
-            <div className="hidden md:flex gap-1.5 mb-4 border-b border-gray-200 overflow-x-auto no-scrollbar">
-                <button
-                    type="button"
-                    onClick={() => setActiveTab(TABS.buses)}
-                    className={`px-3 py-1.5 rounded-t-lg text-xs font-medium transition-colors flex items-center whitespace-nowrap ${activeTab === TABS.buses ? 'bg-white border border-b-0 border-gray-200 text-blue-700 shadow-sm -mb-px' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'}`}
-                >
-                    <Bus size={14} className="mr-1.5" />
-                    Buses ({buses.length})
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setActiveTab(TABS.otherVehicles)}
-                    className={`px-3 py-1.5 rounded-t-lg text-xs font-medium transition-colors flex items-center whitespace-nowrap ${activeTab === TABS.otherVehicles ? 'bg-white border border-b-0 border-gray-200 text-blue-700 shadow-sm -mb-px' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'}`}
-                >
-                    <Truck size={14} className="mr-1.5" />
-                    Other Vehicles ({otherVehicles.length})
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setActiveTab(TABS.staffMapping)}
-                    className={`px-3 py-1.5 rounded-t-lg text-xs font-medium transition-colors flex items-center whitespace-nowrap ${activeTab === TABS.staffMapping ? 'bg-white border border-b-0 border-gray-200 text-blue-700 shadow-sm -mb-px' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'}`}
-                >
-                    <UserCheck size={14} className="mr-1.5" />
-                    Bus–Staff assignment
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setActiveTab(TABS.staff)}
-                    className={`px-3 py-1.5 rounded-t-lg text-xs font-medium transition-colors flex items-center whitespace-nowrap ${activeTab === TABS.staff ? 'bg-white border border-b-0 border-gray-200 text-blue-700 shadow-sm -mb-px' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'}`}
-                >
-                    <Users size={14} className="mr-1.5" />
-                    Staff directory
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setActiveTab(TABS.taxHeaders)}
-                    className={`px-3 py-1.5 rounded-t-lg text-xs font-medium transition-colors flex items-center whitespace-nowrap ${activeTab === TABS.taxHeaders ? 'bg-white border border-b-0 border-gray-200 text-blue-700 shadow-sm -mb-px' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'}`}
-                >
-                    Taxes & Dues
-                </button>
             </div>
 
             {activeTab === TABS.staffMapping && (
@@ -2596,12 +2580,18 @@ const BusManagement = () => {
                                                                         const dateLabel = assignment.fromDate && endDateVal
                                                                             ? `${assignment.fromDate} → ${endDateVal}`
                                                                             : (endDateVal || assignment.fromDate || '');
+                                                                        const displayPrice = assignment.price ?? header.defaultAmount;
                                                                         return (
                                                                             <span
                                                                                 key={header._id}
                                                                                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap ${status.chipClass}`}
                                                                             >
                                                                                 <span>{header.taxName}</span>
+                                                                                {displayPrice !== null && displayPrice !== undefined && Number(displayPrice) > 0 && (
+                                                                                    <span className="px-1.5 py-0.2 rounded bg-white/70 text-slate-800 font-bold">
+                                                                                        ₹{Number(displayPrice).toLocaleString('en-IN')}
+                                                                                    </span>
+                                                                                )}
                                                                                 {dateLabel && (
                                                                                     <span className="opacity-80 font-medium">
                                                                                         {dateLabel}{status.tag ? ` (${status.tag})` : ''}
@@ -2625,35 +2615,27 @@ const BusManagement = () => {
                                                             </span>
                                                         </td>
                                                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                                                            <div className="flex items-center justify-end gap-1.5">
-                                                                {busItem.attachedForms.length > 0 && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            setSelectedBusWiseId(busItem.busKey);
-                                                                            setBusFormsModalBusKey(busItem.busKey);
-                                                                            fetchBusWiseEntries(busItem.attachedForms);
-                                                                        }}
-                                                                        className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white cursor-pointer transition-colors"
-                                                                    >
-                                                                        Open Taxes &amp; Dues
-                                                                    </button>
-                                                                )}
+                                                            <div className="flex items-center justify-end">
                                                                 <button
                                                                     type="button"
                                                                     onClick={(e) => {
                                                                         e.stopPropagation();
-                                                                        setAttachModalSingleBusKey(busItem.busKey);
-                                                                        setCheckedBusWiseKeys([busItem.busKey]);
-                                                                        setAttachFormsBusSearch('');
-                                                                        setAssignFormsFeedback({ text: '', type: '' });
-                                                                        setIsAttachFormsModalOpen(true);
+                                                                        if (busItem.attachedForms.length > 0) {
+                                                                            setSelectedBusWiseId(busItem.busKey);
+                                                                            setBusFormsModalBusKey(busItem.busKey);
+                                                                            fetchBusWiseEntries(busItem.attachedForms);
+                                                                        } else {
+                                                                            setAttachModalSingleBusKey(busItem.busKey);
+                                                                            setCheckedBusWiseKeys([busItem.busKey]);
+                                                                            setAttachFormsBusSearch('');
+                                                                            setAssignFormsFeedback({ text: '', type: '' });
+                                                                            setIsAttachFormsModalOpen(true);
+                                                                        }
                                                                     }}
                                                                     className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all cursor-pointer"
-                                                                    title={`Attach Taxes & Dues to ${busItem.busNumber}`}
+                                                                    title={busItem.attachedForms.length > 0 ? `Edit Taxes & Dues for ${busItem.busNumber}` : `Attach Taxes & Dues to ${busItem.busNumber}`}
                                                                 >
-                                                                    <Plus size={15} />
+                                                                    <Edit size={16} />
                                                                 </button>
                                                             </div>
                                                         </td>
@@ -3571,15 +3553,29 @@ const BusManagement = () => {
 
             <Modal isOpen={isTaxHeaderModalOpen} onClose={handleCloseTaxHeaderModal} title={editingTaxHeaderId ? "Edit Tax Header" : "Add New Tax Header"} maxWidth="max-w-2xl">
                 <form onSubmit={(e) => { e.preventDefault(); handleAddOrUpdateTaxHeader(); }} className="space-y-4">
-                    <div>
-                        <label className="block text-sm font-semibold text-slate-700 mb-1.5">Tax Name *</label>
-                        <input
-                            type="text"
-                            value={newTaxHeader.taxName}
-                            onChange={(e) => setNewTaxHeader({ ...newTaxHeader, taxName: e.target.value })}
-                            placeholder="e.g., GST, Vehicle Tax, Insurance, Road Tax"
-                            className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none transition-all"
-                        />
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="sm:col-span-2">
+                            <label className="block text-sm font-semibold text-slate-700 mb-1.5">Tax Name *</label>
+                            <input
+                                type="text"
+                                value={newTaxHeader.taxName}
+                                onChange={(e) => setNewTaxHeader({ ...newTaxHeader, taxName: e.target.value })}
+                                placeholder="e.g., GST, Vehicle Tax, Insurance, Road Tax"
+                                className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none transition-all"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-semibold text-slate-700 mb-1.5">Default Price (₹)</label>
+                            <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={newTaxHeader.defaultAmount}
+                                onChange={(e) => setNewTaxHeader({ ...newTaxHeader, defaultAmount: e.target.value })}
+                                placeholder="e.g., 12500"
+                                className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none transition-all"
+                            />
+                        </div>
                     </div>
                     <div>
                         <label className="block text-sm font-semibold text-slate-700 mb-1.5">Description</label>
@@ -4055,7 +4051,8 @@ const BusManagement = () => {
                                                                         [header._id]: {
                                                                             ...(prev[header._id] || {}),
                                                                             fromDate: prev[header._id]?.fromDate || header.fromDate || '',
-                                                                            toDate: prev[header._id]?.toDate || header.toDate || ''
+                                                                            toDate: prev[header._id]?.toDate || header.toDate || '',
+                                                                            price: prev[header._id]?.price ?? (header.defaultAmount ? String(header.defaultAmount) : '')
                                                                         }
                                                                     }));
                                                                 }
@@ -4071,7 +4068,7 @@ const BusManagement = () => {
                                                     </label>
 
                                                     {isFormChecked && (
-                                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100">
                                                             <div>
                                                                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                                                                     From Date
@@ -4115,6 +4112,28 @@ const BusManagement = () => {
                                                                             }
                                                                         }));
                                                                     }}
+                                                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                                />
+                                                            </div>
+                                                            <div>
+                                                                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                                                    Price (₹)
+                                                                </label>
+                                                                <input
+                                                                    type="number"
+                                                                    min="0"
+                                                                    step="any"
+                                                                    value={meta.price ?? ''}
+                                                                    onChange={(e) =>
+                                                                        setAssignSelectedFormMeta((prev) => ({
+                                                                            ...prev,
+                                                                            [header._id]: {
+                                                                                ...(prev[header._id] || {}),
+                                                                                price: e.target.value
+                                                                            }
+                                                                        }))
+                                                                    }
+                                                                    placeholder="e.g., 12500"
                                                                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
                                                                 />
                                                             </div>
@@ -4280,6 +4299,7 @@ const BusManagement = () => {
                                         dueDate: undefined,
                                         fromDate: undefined,
                                         toDate: undefined,
+                                        price: undefined,
                                         documentUrl: undefined,
                                         documentName: undefined,
                                         editingEntryId: null,
@@ -4288,6 +4308,11 @@ const BusManagement = () => {
                                     const effectiveFromDate = draft.fromDate !== undefined ? draft.fromDate : (assignment.fromDate || '');
                                     const effectiveToDate = draft.toDate !== undefined ? draft.toDate : (assignment.toDate || assignment.dueDate || '');
                                     const effectiveDueDate = draft.dueDate !== undefined ? draft.dueDate : (effectiveToDate || assignment.dueDate || '');
+                                    const effectivePrice = draft.price !== undefined
+                                        ? draft.price
+                                        : (assignment.price !== undefined && assignment.price !== null
+                                            ? String(assignment.price)
+                                            : (header.defaultAmount ? String(header.defaultAmount) : ''));
                                     const effectiveDocUrl = draft.documentUrl !== undefined ? draft.documentUrl : (assignment.documentUrl || '');
                                     const effectiveDocName = draft.documentName !== undefined ? draft.documentName : (assignment.documentName || '');
                                     const allHeaderEntries = Array.isArray(busWiseEntriesByHeader[header._id])
@@ -4311,6 +4336,11 @@ const BusManagement = () => {
                                                         </span>
                                                     )}
                                                     <h5 className="text-xs font-bold text-slate-800">{header.taxName}</h5>
+                                                    {(assignment.price !== null && assignment.price !== undefined && Number(assignment.price) > 0) || (header.defaultAmount > 0) ? (
+                                                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                                            ₹{Number(assignment.price ?? header.defaultAmount).toLocaleString('en-IN')}
+                                                        </span>
+                                                    ) : null}
                                                     {(assignment.fromDate || assignment.toDate || assignment.dueDate) && (
                                                         <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold">
                                                             {assignment.fromDate && (assignment.toDate || assignment.dueDate)
@@ -4354,7 +4384,7 @@ const BusManagement = () => {
                                                     }}
                                                     className="space-y-3"
                                                 >
-                                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                                                         <div>
                                                             <label className="block text-xs font-semibold text-slate-700 mb-1">
                                                                 From Date
@@ -4377,6 +4407,20 @@ const BusManagement = () => {
                                                                 required={Boolean(header.hasDueDate)}
                                                                 value={effectiveToDate || effectiveDueDate}
                                                                 onChange={(e) => updateBusWiseDraft(header._id, { toDate: e.target.value, dueDate: e.target.value })}
+                                                                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                                Price (₹)
+                                                            </label>
+                                                            <input
+                                                                type="number"
+                                                                min="0"
+                                                                step="any"
+                                                                value={effectivePrice}
+                                                                onChange={(e) => updateBusWiseDraft(header._id, { price: e.target.value })}
+                                                                placeholder="e.g., 12500"
                                                                 className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-[var(--primary)] focus:border-transparent outline-none"
                                                             />
                                                         </div>
@@ -4468,7 +4512,7 @@ const BusManagement = () => {
                                                         >
                                                             {isSubmitting ? 'Saving...' : draft.editingEntryId ? 'Update Entry' : 'Save Entry'}
                                                         </button>
-                                                        {(draft.editingEntryId || Object.keys(draft.values || {}).length > 0 || draft.dueDate !== undefined || draft.fromDate !== undefined || draft.toDate !== undefined || draft.documentUrl !== undefined) && (
+                                                        {(draft.editingEntryId || Object.keys(draft.values || {}).length > 0 || draft.dueDate !== undefined || draft.fromDate !== undefined || draft.toDate !== undefined || draft.price !== undefined || draft.documentUrl !== undefined) && (
                                                             <button
                                                                 type="button"
                                                                 onClick={() => updateBusWiseDraft(header._id, {
@@ -4476,6 +4520,7 @@ const BusManagement = () => {
                                                                     dueDate: undefined,
                                                                     fromDate: undefined,
                                                                     toDate: undefined,
+                                                                    price: undefined,
                                                                     documentUrl: undefined,
                                                                     documentName: undefined,
                                                                     editingEntryId: null,
@@ -4496,6 +4541,7 @@ const BusManagement = () => {
                                                                 <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider">
                                                                     <th className="px-3 py-2">From Date</th>
                                                                     <th className="px-3 py-2">To / Due Date</th>
+                                                                    <th className="px-3 py-2">Price (₹)</th>
                                                                     <th className="px-3 py-2">File</th>
                                                                     {headerFields.map((field) => (
                                                                         <th key={field.key} className="px-3 py-2">{field.label}</th>
@@ -4512,6 +4558,11 @@ const BusManagement = () => {
                                                                         </td>
                                                                         <td className="px-3 py-2 text-xs text-slate-600 whitespace-nowrap">
                                                                             {entry.toDate || entry.dueDate || <span className="text-slate-400">--</span>}
+                                                                        </td>
+                                                                        <td className="px-3 py-2 text-xs font-semibold text-slate-800 whitespace-nowrap">
+                                                                            {entry.price !== null && entry.price !== undefined
+                                                                                ? `₹${Number(entry.price).toLocaleString('en-IN')}`
+                                                                                : <span className="text-slate-400 font-normal">--</span>}
                                                                         </td>
                                                                         <td className="px-3 py-2 text-xs whitespace-nowrap">
                                                                             {entry.documentUrl ? (

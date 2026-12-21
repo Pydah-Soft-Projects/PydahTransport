@@ -49,6 +49,10 @@ const taxHeaderBusAssignmentSchema = new mongoose.Schema({
         type: String,
         default: ''
     },
+    price: {
+        type: Number,
+        default: null
+    },
     documentUrl: {
         type: String,
         default: ''
@@ -81,6 +85,10 @@ const taxDueEntrySchema = new mongoose.Schema({
     toDate: {
         type: String,
         default: ''
+    },
+    price: {
+        type: Number,
+        default: null
     },
     documentUrl: {
         type: String,
