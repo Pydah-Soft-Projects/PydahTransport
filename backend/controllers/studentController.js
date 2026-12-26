@@ -630,10 +630,78 @@ const getColleges = async (req, res) => {
     }
 };
 
+// @desc    Get all branches from MySQL
+// @route   GET /api/students/branches
+// @access  Private/Admin
+const getBranches = async (req, res) => {
+    try {
+        if (!mysqlPool) {
+            return res.status(500).json({ message: 'MySQL connection not established' });
+        }
+
+        const isSuperAdmin = req.user && req.user.roles && req.user.roles.includes('superadmin');
+        const hasCourseRestriction = req.user && !isSuperAdmin && req.user.courses && req.user.courses.length > 0;
+
+        const restrictedColleges = await getRestrictedCollegesForUser(req.user, req.query.campus);
+        const hasCollegeRestriction = restrictedColleges !== null;
+        const selectedCollege = req.query.college;
+        const selectedCollegeId = req.query.college_id;
+        const selectedCourse = req.query.course;
+        const selectedCourseId = req.query.course_id;
+
+        let sql = `SELECT cb.id, cb.course_id, cb.name, cb.code
+                   FROM course_branches cb
+                   JOIN courses c ON cb.course_id = c.id`;
+        const params = [];
+
+        const needsCollegeJoin = hasCollegeRestriction || Boolean(selectedCollege);
+        if (needsCollegeJoin) {
+            sql += ' JOIN colleges coll ON c.college_id = coll.id';
+        }
+
+        sql += ' WHERE cb.is_active = 1 AND c.is_active = 1';
+
+        if (hasCollegeRestriction) {
+            sql += ' AND coll.name IN (?)';
+            params.push(restrictedColleges.length > 0 ? restrictedColleges : ['']);
+        }
+
+        if (selectedCollegeId) {
+            sql += ' AND c.college_id = ?';
+            params.push(selectedCollegeId);
+        } else if (selectedCollege) {
+            sql += ' AND (coll.name = ? OR coll.code = ?)';
+            params.push(selectedCollege, selectedCollege);
+        }
+
+        if (hasCourseRestriction) {
+            sql += ' AND c.name IN (?)';
+            params.push(req.user.courses);
+        }
+
+        if (selectedCourseId) {
+            sql += ' AND c.id = ?';
+            params.push(selectedCourseId);
+        } else if (selectedCourse) {
+            sql += ' AND (c.name = ? OR c.code = ?)';
+            params.push(selectedCourse, selectedCourse);
+        }
+
+        sql += ' ORDER BY cb.name ASC';
+
+        const [rows] = await mysqlPool.query(sql, params);
+        res.json(rows);
+    } catch (error) {
+        console.error('Error fetching branches:', error);
+        res.status(500).json({ message: error.message });
+    }
+};
+
 module.exports = {
     searchStudents,
     getStudentProfile,
     getCourses,
+    getBranches,
     getCourseExpiry,
     setCourseExpiry,
     deleteCourseExpiry,

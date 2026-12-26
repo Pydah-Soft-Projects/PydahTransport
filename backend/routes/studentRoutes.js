@@ -4,6 +4,7 @@ const {
     searchStudents,
     getStudentProfile,
     getCourses,
+    getBranches,
     getCourseExpiry,
     setCourseExpiry,
     deleteCourseExpiry,
@@ -18,6 +19,7 @@ router.get('/academic-years', getAcademicYears);
 router.get('/academic-validation', getAcademicValidation);
 router.get('/profile', protect, getStudentProfile);
 router.get('/courses', protect, getCourses);
+router.get('/branches', protect, getBranches);
 router.get('/colleges', protect, getColleges);
 router.get('/course-expiry', getCourseExpiry);
 router.put('/course-expiry', setCourseExpiry);

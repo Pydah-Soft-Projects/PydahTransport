@@ -9,7 +9,7 @@ import TransportBusIdCardSheet from '../components/TransportBusIdCardSheet';
 import Loader from '../components/Loader';
 import { apiFetch, API_BASE } from '../utils/api';
 import { triggerAdmitCardPrint } from '../utils/printAdmitCard';
-import { printHtmlDocument } from '../utils/printHtml';
+import { printHtmlDocument, exportRequestsReportAsExcel } from '../utils/printHtml';
 import QRCode from 'qrcode';
 import { getTransportVerifyUrl } from '../utils/siteUrl';
 import { getDefaultAcademicYear, getAcademicYearOptions } from '../utils/academicYear';
@@ -185,10 +185,13 @@ const TransportRequests = () => {
     const pendingExpiriesRef = useRef(new Set());
     const [routes, setRoutes] = useState([]);
     const [courses, setCourses] = useState([]);
+    const [branches, setBranches] = useState([]);
     const [colleges, setColleges] = useState([]);
     const [routeFilter, setRouteFilter] = useState('');
     const [collegeFilter, setCollegeFilter] = useState('');
     const [courseFilter, setCourseFilter] = useState('');
+    const [branchFilter, setBranchFilter] = useState('');
+    const [yearFilter, setYearFilter] = useState('');
     const [statusFilter, setStatusFilter] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
     const [currentPage, setCurrentPage] = useState(1);
@@ -434,15 +437,19 @@ const TransportRequests = () => {
         setReportModalOpen(true);
     };
 
-    const handleDownloadReport = async (incAbstract = includeReportAbstract, incDetailed = includeReportDetailed) => {
+    const handleDownloadReport = async (incAbstract = includeReportAbstract, incDetailed = includeReportDetailed, format = 'print') => {
         const targetList = selectedRequestIds.length > 0
             ? Object.values(selectedRequestsMap)
-            : (filteredRequestsByType.length > 0 ? filteredRequestsByType : requests);
+            : filteredRequestsByType;
 
         if (downloadingReport || targetList.length === 0) return;
         setDownloadingReport(true);
         try {
             const requestIds = targetList.map(r => r.id || r._id);
+            const selectedRouteObj = routes.find((r) => String(r.routeId) === String(routeFilter));
+            const routeLabel = selectedRouteObj
+                ? `${selectedRouteObj.routeName} (${selectedRouteObj.routeId})`
+                : routeFilter;
             const response = await apiFetch(`${API_BASE}/print`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -454,12 +461,27 @@ const TransportRequests = () => {
                         includeAbstract: incAbstract,
                         includeDetailed: incDetailed,
                         isRequestsReport: true,
+                        filters: {
+                            userType: userTypeFilter || undefined,
+                            route: routeLabel || undefined,
+                            college: collegeFilter || undefined,
+                            course: courseFilter || undefined,
+                            branch: branchFilter || undefined,
+                            year: yearFilter ? `${yearFilter}${yearFilter === '1' ? 'st' : yearFilter === '2' ? 'nd' : yearFilter === '3' ? 'rd' : 'th'} Year` : undefined,
+                            status: statusFilter ? statusDisplay(statusFilter) : undefined,
+                            search: searchQuery?.trim() || undefined,
+                        },
                     }
                 })
             });
             if (response.ok) {
                 const html = await response.text();
-                printHtmlDocument(html, `Transport-Requests-Report-${academicYear || 'All'}`);
+                const fileTitle = `Transport-Requests-Report-${academicYear || 'All'}`;
+                if (format === 'excel') {
+                    await exportRequestsReportAsExcel(html, fileTitle);
+                } else {
+                    printHtmlDocument(html, fileTitle);
+                }
             } else {
                 alert('Failed to generate report.');
             }
@@ -750,7 +772,7 @@ const TransportRequests = () => {
     };
 
     const fetchRequests = async (isBackground = false) => {
-        const cacheKey = `${academicYear}||${routeFilter}||${collegeFilter}||${courseFilter}||${statusFilter}||${searchQuery}`;
+        const cacheKey = `${academicYear}||${routeFilter}||${collegeFilter}||${courseFilter}||${branchFilter}||${yearFilter}||${statusFilter}||${searchQuery}`;
 
         if (!isBackground) {
             setLoading(true);
@@ -763,6 +785,8 @@ const TransportRequests = () => {
             if (routeFilter) params.append('route_id', routeFilter);
             if (collegeFilter) params.append('college', collegeFilter);
             if (courseFilter) params.append('course', courseFilter);
+            if (branchFilter) params.append('branch', branchFilter);
+            if (yearFilter) params.append('year', yearFilter);
             if (statusFilter) params.append('status', statusFilter);
             if (searchQuery) params.append('search', searchQuery);
 
@@ -818,13 +842,11 @@ const TransportRequests = () => {
     };
 
     const fetchCourses = async (selectedCollege = collegeFilter) => {
-        if (!selectedCollege) {
-            setCourses([]);
-            setCourseFilter('');
-            return;
-        }
         try {
-            const response = await apiFetch(`${API_BASE}/students/courses?college=${encodeURIComponent(selectedCollege)}`);
+            const url = selectedCollege
+                ? `${API_BASE}/students/courses?college=${encodeURIComponent(selectedCollege)}`
+                : `${API_BASE}/students/courses`;
+            const response = await apiFetch(url);
             if (response.ok) {
                 const data = await response.json();
                 setCourses(Array.isArray(data) ? data : []);
@@ -835,6 +857,54 @@ const TransportRequests = () => {
             console.error('Error fetching courses:', e);
             setCourses([]);
         }
+    };
+
+    const fetchBranches = async (selectedCourse = courseFilter, selectedCollege = collegeFilter) => {
+        try {
+            const params = new URLSearchParams();
+            if (selectedCollege) params.append('college', selectedCollege);
+            if (selectedCourse) params.append('course', selectedCourse);
+            const qs = params.toString();
+            const url = qs ? `${API_BASE}/students/branches?${qs}` : `${API_BASE}/students/branches`;
+            const response = await apiFetch(url);
+            if (response.ok) {
+                const data = await response.json();
+                setBranches(Array.isArray(data) ? data : []);
+            } else {
+                setBranches([]);
+            }
+        } catch (e) {
+            console.error('Error fetching branches:', e);
+            setBranches([]);
+        }
+    };
+
+    const uniqueCourseNames = React.useMemo(
+        () => [...new Set(courses.map((c) => c.name).filter(Boolean))],
+        [courses]
+    );
+
+    const uniqueBranchNames = React.useMemo(
+        () => [...new Set(branches.map((b) => b.name).filter(Boolean))],
+        [branches]
+    );
+
+    const yearOptions = React.useMemo(() => {
+        const selectedCourse = courseFilter
+            ? courses.find((c) => c.name === courseFilter)
+            : null;
+        const maxYears = selectedCourse
+            ? (Number(selectedCourse.total_years) || 4)
+            : Math.max(4, ...courses.map((c) => Number(c.total_years) || 0));
+        return Array.from({ length: maxYears }, (_, i) => i + 1);
+    }, [courses, courseFilter]);
+
+    const formatYearLabel = (y) => {
+        const n = Number(y);
+        if (n === 1) return '1st Year';
+        if (n === 2) return '2nd Year';
+        if (n === 3) return '3rd Year';
+        return `${n}th Year`;
     };
 
     const fetchCourseExpiry = async () => {
@@ -1016,6 +1086,8 @@ const TransportRequests = () => {
     useEffect(() => {
         fetchRoutes();
         fetchColleges();
+        fetchCourses('');
+        fetchBranches('', '');
     }, []);
 
     useEffect(() => {
@@ -1034,7 +1106,7 @@ const TransportRequests = () => {
         setLoading(true);
         fetchRequests();
         setCurrentPage(1);
-    }, [academicYear, routeFilter, collegeFilter, courseFilter, statusFilter, searchQuery]);
+    }, [academicYear, routeFilter, collegeFilter, courseFilter, branchFilter, yearFilter, statusFilter, searchQuery]);
 
     // Re-fetch requests when the browser tab/page becomes visible again,
     // so changes made in other pages (e.g. route change in AdminRaiseRequest) are reflected.
@@ -1046,7 +1118,7 @@ const TransportRequests = () => {
         };
         document.addEventListener('visibilitychange', handleVisibilityChange);
         return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-    }, [academicYear, routeFilter, collegeFilter, courseFilter, statusFilter, searchQuery]);
+    }, [academicYear, routeFilter, collegeFilter, courseFilter, branchFilter, yearFilter, statusFilter, searchQuery]);
 
     const isExpiredPass = (rawReq) => {
         const req = getMergedRequest(rawReq);
@@ -1452,7 +1524,7 @@ const TransportRequests = () => {
                     <button
                         type="button"
                         onClick={openReportModal}
-                        disabled={downloadingReport || loading || requests.length === 0}
+                        disabled={downloadingReport || loading || (selectedRequestIds.length === 0 && filteredRequestsByType.length === 0)}
                         className="flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-emerald-600 text-white font-bold sm:font-semibold text-[11px] sm:text-xs hover:bg-emerald-700 shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed text-center min-w-0"
                     >
                         <FileText size={13} className="shrink-0" />
@@ -1733,7 +1805,9 @@ const TransportRequests = () => {
                                     const val = e.target.value;
                                     setCollegeFilter(val);
                                     setCourseFilter('');
+                                    setBranchFilter('');
                                     fetchCourses(val);
+                                    fetchBranches('', val);
                                 }}
                                 className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500/20 transition-all text-ellipsis text-slate-700 font-bold bg-transparent cursor-pointer"
                             >
@@ -1747,16 +1821,43 @@ const TransportRequests = () => {
                         <div className="flex-1 min-w-[120px]">
                             <select
                                 value={courseFilter}
-                                onChange={(e) => setCourseFilter(e.target.value)}
-                                disabled={!collegeFilter}
-                                className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500/20 transition-all text-ellipsis text-slate-700 font-bold bg-transparent ${!collegeFilter ? 'opacity-60 cursor-not-allowed bg-slate-50' : 'cursor-pointer'
-                                    }`}
+                                onChange={(e) => {
+                                    const val = e.target.value;
+                                    setCourseFilter(val);
+                                    setBranchFilter('');
+                                    fetchBranches(val, collegeFilter);
+                                }}
+                                className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500/20 transition-all text-ellipsis text-slate-700 font-bold bg-transparent cursor-pointer"
                             >
-                                <option value="">
-                                    {collegeFilter ? 'All Courses' : 'Select College First'}
-                                </option>
-                                {courses.map((c) => (
-                                    <option key={c.id} value={c.name}>{c.name}</option>
+                                <option value="">All Courses</option>
+                                {uniqueCourseNames.map((name) => (
+                                    <option key={name} value={name}>{name}</option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <div className="flex-1 min-w-[120px]">
+                            <select
+                                value={branchFilter}
+                                onChange={(e) => setBranchFilter(e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500/20 transition-all text-ellipsis text-slate-700 font-bold bg-transparent cursor-pointer"
+                            >
+                                <option value="">All Branches</option>
+                                {uniqueBranchNames.map((name) => (
+                                    <option key={name} value={name}>{name}</option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <div className="flex-1 min-w-[100px]">
+                            <select
+                                value={yearFilter}
+                                onChange={(e) => setYearFilter(e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500/20 transition-all text-ellipsis text-slate-700 font-bold bg-transparent cursor-pointer"
+                            >
+                                <option value="">All Years</option>
+                                {yearOptions.map((y) => (
+                                    <option key={y} value={String(y)}>{formatYearLabel(y)}</option>
                                 ))}
                             </select>
                         </div>
@@ -1777,16 +1878,19 @@ const TransportRequests = () => {
                             </select>
                         </div>
 
-                        {(routeFilter || collegeFilter || courseFilter || statusFilter || searchQuery) && (
+                        {(routeFilter || collegeFilter || courseFilter || branchFilter || yearFilter || statusFilter || searchQuery) && (
                             <div className="flex-shrink-0">
                                 <button
                                     onClick={() => {
                                         setRouteFilter('');
                                         setCollegeFilter('');
                                         setCourseFilter('');
+                                        setBranchFilter('');
+                                        setYearFilter('');
                                         setStatusFilter('');
                                         setSearchQuery('');
-                                        setCourses([]);
+                                        fetchCourses('');
+                                        fetchBranches('', '');
                                     }}
                                     className="text-xs text-red-650 hover:text-red-750 font-bold px-3 py-1.5 border border-red-100 bg-red-50 rounded-lg transition-all cursor-pointer"
                                 >
@@ -2011,6 +2115,12 @@ const TransportRequests = () => {
                                         </div>
                                     </th>
                                     <th className="px-3 py-2">Academic Info</th>
+                                    <th onClick={() => handleSort('year_of_study')} className="px-3 py-2 cursor-pointer hover:bg-slate-100 transition-colors" title="Click to sort by Year">
+                                        <div className="flex items-center gap-1">
+                                            <span>Year</span>
+                                            <span className="text-[10px] text-slate-400">{sortField === 'year_of_study' ? (sortOrder === 'asc' ? '▲' : '▼') : '↕'}</span>
+                                        </div>
+                                    </th>
                                     <th onClick={() => handleSort('fare')} className="px-3 py-2 cursor-pointer hover:bg-slate-100 transition-colors" title="Click to sort by Fare">
                                         <div className="flex items-center gap-1">
                                             <span>Fare</span>
@@ -2078,6 +2188,9 @@ const TransportRequests = () => {
                                                     </div>
                                                 </div>
                                             )}
+                                        </td>
+                                        <td className="px-3 py-2 font-semibold text-slate-700 whitespace-nowrap">
+                                            {req.user_type === 'employee' ? '—' : (req.year_of_study ? formatYearLabel(req.year_of_study) : '—')}
                                         </td>
                                         <td className="px-3 py-2 font-semibold text-slate-950">
                                             <FareDisplay request={req} />
@@ -3096,11 +3209,11 @@ const TransportRequests = () => {
                         </label>
                     </div>
 
-                    <div className="flex gap-3 pt-3">
+                    <div className="flex gap-2.5 pt-3">
                         <button
                             type="button"
                             onClick={() => setReportModalOpen(false)}
-                            className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50"
+                            className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 cursor-pointer"
                         >
                             Cancel
                         </button>
@@ -3112,12 +3225,28 @@ const TransportRequests = () => {
                                     return;
                                 }
                                 setReportModalOpen(false);
-                                handleDownloadReport(includeReportAbstract, includeReportDetailed);
+                                handleDownloadReport(includeReportAbstract, includeReportDetailed, 'excel');
                             }}
                             disabled={downloadingReport}
-                            className="flex-1 py-2.5 rounded-xl bg-[var(--primary)] text-white font-semibold text-xs hover:bg-[var(--primary-hover)] shadow-sm disabled:opacity-50"
+                            className="flex-1 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 font-semibold text-xs hover:bg-emerald-100 shadow-sm disabled:opacity-50 cursor-pointer"
                         >
-                            {downloadingReport ? 'Preparing…' : 'Generate Report'}
+                            {downloadingReport ? 'Preparing…' : 'Export Excel'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                if (!includeReportAbstract && !includeReportDetailed) {
+                                    alert('Please select at least one section to include in the report.');
+                                    return;
+                                }
+                                setReportModalOpen(false);
+                                handleDownloadReport(includeReportAbstract, includeReportDetailed, 'print');
+                            }}
+                            disabled={downloadingReport}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-blue-600 text-white font-bold text-xs hover:bg-blue-700 shadow-md ring-2 ring-blue-500/25 transition-all disabled:opacity-50 cursor-pointer"
+                        >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>{downloadingReport ? 'Preparing…' : 'Download PDF'}</span>
                         </button>
                     </div>
                 </div>

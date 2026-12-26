@@ -731,7 +731,7 @@ const getSemesterOptions = async (req, res) => {
 // @access  Private/Admin
 const getTransportRequests = async (req, res) => {
     try {
-        const { route_id, status, bus_id, course, college, search } = req.query;
+        const { route_id, status, bus_id, course, branch, college, year, search } = req.query;
         const explicitAcademicYear = req.query.academicYear || req.query.academic_year;
         const fallbackAcademicYear = process.env.CURRENT_ACADEMIC_YEAR || getDefaultAcademicYear();
         const filterAcademicYear = explicitAcademicYear
@@ -879,6 +879,15 @@ const getTransportRequests = async (req, res) => {
                 const normItem = String(itemCourse || '').trim().toLowerCase();
                 if (normItem !== normTarget && !normItem.includes(normTarget) && !normTarget.includes(normItem)) continue;
             }
+            if (branch) {
+                const normTarget = String(branch).trim().toLowerCase();
+                const normItem = String(itemBranch || '').trim().toLowerCase();
+                if (normItem !== normTarget && !normItem.includes(normTarget) && !normTarget.includes(normItem)) continue;
+            }
+            if (year) {
+                const targetYear = Number(year);
+                if (!Number.isNaN(targetYear) && Number(itemYear) !== targetYear) continue;
+            }
             if (college) {
                 const normTarget = String(college).trim().toLowerCase();
                 const normItem = String(itemCollege || '').trim().toLowerCase();
@@ -964,7 +973,7 @@ const getTransportRequests = async (req, res) => {
         }
 
         let mongoRows = [];
-        if ((!course || course === 'Employee') && !college) {
+        if ((!course || course === 'Employee') && !college && !branch && !year) {
             const rawMongoRows = await EmployeeTransportRequest.find(mongoQuery).lean();
             const filteredMongoRows = filterAcademicYear
                 ? rawMongoRows.filter(

@@ -1,12 +1,14 @@
+import ExcelJS from 'exceljs';
+
 /**
  * Open a hidden iframe, write HTML, and trigger the browser print dialog.
  */
 export function printHtmlDocument(html, title, onClose, options) {
-    const deferPrintMs = options?.deferPrintMs ?? 300;
+    const deferPrintMs = options?.deferPrintMs ?? 4000;
     if (typeof document === 'undefined') return;
 
     const iframe = document.createElement('iframe');
-    iframe.setAttribute('style', 'position:absolute;width:0;height:0;border:0;overflow:hidden;');
+    iframe.setAttribute('style', 'position:fixed;left:-9999px;top:0;width:210mm;height:297mm;border:0;pointer-events:none;');
     iframe.setAttribute('title', title);
     document.body.appendChild(iframe);
 
@@ -30,9 +32,11 @@ export function printHtmlDocument(html, title, onClose, options) {
             cleanup();
             return;
         }
-        win.focus();
-        win.print();
-        win.onafterprint = cleanup;
+        win.requestAnimationFrame(() => {
+            win.focus();
+            win.print();
+            win.onafterprint = cleanup;
+        });
     };
 
     iframe.onload = triggerPrint;
@@ -218,6 +222,157 @@ ${doc.head.innerHTML}
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = filename.endsWith('.xls') ? filename : `${filename}.xls`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+/**
+ * Export Transport Requests Passenger Report HTML into a multi-sheet .xlsx workbook
+ * with separate Abstract and Detailed tabs.
+ */
+export async function exportRequestsReportAsExcel(html, filename) {
+    if (typeof document === 'undefined') return;
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+
+    const titleEl = doc.querySelector('.report-title');
+    const headerLines = titleEl
+        ? Array.from(titleEl.querySelectorAll('h1, p'))
+            .map((el) => el.textContent.replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+        : [];
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'PydahTransport';
+    workbook.created = new Date();
+
+    const thinBorder = {
+        top: { style: 'thin', color: { argb: 'FF000000' } },
+        left: { style: 'thin', color: { argb: 'FF000000' } },
+        bottom: { style: 'thin', color: { argb: 'FF000000' } },
+        right: { style: 'thin', color: { argb: 'FF000000' } },
+    };
+
+    const appendSectionSheet = (sheetName, rootEl) => {
+        const ws = workbook.addWorksheet(sheetName);
+        ws.views = [{ showGridLines: true }];
+
+        headerLines.forEach((line, idx) => {
+            const row = ws.addRow([line]);
+            row.font = {
+                name: 'Calibri',
+                size: idx === 0 ? 13 : 10,
+                bold: idx === 0 || line.startsWith('Filters:'),
+            };
+        });
+        if (headerLines.length > 0) ws.addRow([]);
+
+        const blocks = rootEl.querySelectorAll('h2, .no-break > div:first-child, table');
+        const processedBanners = new Set();
+
+        blocks.forEach((el) => {
+            if (el.tagName === 'H2') {
+                const text = el.textContent.replace(/\s+/g, ' ').trim();
+                if (text) {
+                    const row = ws.addRow([text]);
+                    row.font = { name: 'Calibri', size: 11, bold: true };
+                }
+                return;
+            }
+
+            if (el.tagName === 'DIV') {
+                if (processedBanners.has(el)) return;
+                processedBanners.add(el);
+                const spans = Array.from(el.querySelectorAll('span')).map((s) => s.textContent.trim()).filter(Boolean);
+                const bannerText = spans.length > 0 ? spans.join('  |  ') : el.textContent.replace(/\s+/g, ' ').trim();
+                if (bannerText) {
+                    const row = ws.addRow([bannerText]);
+                    row.font = { name: 'Calibri', size: 10, bold: true };
+                }
+                return;
+            }
+
+            if (el.tagName === 'TABLE') {
+                const rows = Array.from(el.querySelectorAll('tr'));
+                rows.forEach((tr) => {
+                    const cells = Array.from(tr.children).filter((c) => c.tagName === 'TH' || c.tagName === 'TD');
+                    const values = [];
+                    const spanMeta = [];
+                    let colIdx = 1;
+
+                    cells.forEach((cell) => {
+                        const span = Number(cell.getAttribute('colspan') || 1);
+                        const txt = cell.textContent.replace(/\s+/g, ' ').trim();
+                        values.push(txt);
+                        spanMeta.push({ colIdx, span, isHeader: cell.tagName === 'TH' });
+                        for (let k = 1; k < span; k++) values.push('');
+                        colIdx += span;
+                    });
+
+                    const excelRow = ws.addRow(values);
+                    const isTotalRow = tr.classList.contains('abstract-total-row');
+                    const bgInline = (tr.getAttribute('style') || '').toLowerCase();
+                    const isGroupSummaryRow = bgInline.includes('#f0f0f0');
+
+                    spanMeta.forEach(({ colIdx: startCol, span, isHeader }) => {
+                        if (span > 1) {
+                            ws.mergeCells(excelRow.number, startCol, excelRow.number, startCol + span - 1);
+                        }
+                        for (let c = startCol; c < startCol + span; c++) {
+                            const xlCell = excelRow.getCell(c);
+                            xlCell.border = thinBorder;
+                            xlCell.alignment = {
+                                vertical: 'middle',
+                                horizontal: isHeader ? 'center' : (c === 1 ? 'center' : 'left'),
+                                wrapText: true,
+                            };
+                            xlCell.font = {
+                                name: 'Calibri',
+                                size: 10,
+                                bold: isHeader || isTotalRow || isGroupSummaryRow,
+                            };
+                            if (isHeader) {
+                                xlCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' } };
+                            } else if (isGroupSummaryRow) {
+                                xlCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F0F0' } };
+                            }
+                        }
+                    });
+                });
+                ws.addRow([]);
+            }
+        });
+
+        ws.columns.forEach((column) => {
+            let maxLen = 10;
+            column.eachCell({ includeEmpty: false }, (cell, rowNumber) => {
+                if (rowNumber <= headerLines.length + 1) return;
+                const val = cell.value ? String(cell.value) : '';
+                if (val.length > maxLen) maxLen = val.length;
+            });
+            column.width = Math.min(Math.max(maxLen + 3, 10), 42);
+        });
+    };
+
+    const abstractEl = doc.querySelector('.abstract-requests-section');
+    const detailedEl = doc.querySelector('.detailed-requests-section');
+
+    if (abstractEl) appendSectionSheet('Abstract', abstractEl);
+    if (detailedEl) appendSectionSheet('Detailed', detailedEl);
+    if (!abstractEl && !detailedEl) {
+        appendSectionSheet('Report', doc.body);
+    }
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
     document.body.appendChild(link);
     link.click();
     link.remove();

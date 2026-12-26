@@ -78,6 +78,7 @@ const PassengerReport = forwardRef(({
     academicYear = '',
     campusName = '',
     isRequestsReport = false,
+    filters = null,
     assignedBusByRoute = {},
 }, ref) => {
     const groupedData = useMemo(() => (passengers || []).reduce((acc, passenger) => {
@@ -292,7 +293,7 @@ const PassengerReport = forwardRef(({
                     .course-stats-block { margin-bottom: 6px; }
                     .course-stats-table { margin-bottom: 4px; }
                     .route-block { margin-bottom: 10px; }
-                    .page-break { page-break-after: always; }
+                    .page-break { page-break-after: always; break-after: page; }
                     .no-break { page-break-inside: avoid; }
                     .route-header {
                         display: flex;
@@ -452,6 +453,24 @@ const PassengerReport = forwardRef(({
                     {' · Generated '}
                     {new Date().toLocaleDateString('en-IN')}
                 </p>
+                {filters && (
+                    (() => {
+                        const parts = [];
+                        if (filters.userType) parts.push(`Type: ${filters.userType === 'employee' ? 'Employees' : 'Students'}`);
+                        if (filters.route) parts.push(`Route: ${filters.route}`);
+                        if (filters.college) parts.push(`College: ${filters.college}`);
+                        if (filters.course) parts.push(`Course: ${filters.course}`);
+                        if (filters.branch) parts.push(`Branch: ${filters.branch}`);
+                        if (filters.year) parts.push(`Year: ${filters.year}`);
+                        if (filters.status) parts.push(`Status: ${filters.status}`);
+                        if (filters.search) parts.push(`Search: "${filters.search}"`);
+                        return parts.length > 0 ? (
+                            <p style={{ marginTop: '2px', fontSize: '7.5px', fontWeight: '600' }}>
+                                Filters: {parts.join(' · ')}
+                            </p>
+                        ) : null;
+                    })()
+                )}
             </div>
 
 
@@ -572,25 +591,32 @@ const PassengerReport = forwardRef(({
                                             <thead>
                                                 <tr>
                                                     <th className="col-sno">#</th>
-                                                    <th className="col-name">Student Name</th>
-                                                    <th className="col-id">ID / Adm No</th>
-                                                    <th className="col-course">Course & Branch</th>
-                                                    <th className="col-route">Route & Stage</th>
-                                                    <th style={{ width: '14%', textAlign: 'center' }}>Bus Pass Status</th>
+                                                    <th style={{ width: '18%', textAlign: 'left' }}>Student Name</th>
+                                                    <th style={{ width: '9%', textAlign: 'center' }}>Pin No</th>
+                                                    <th style={{ width: '9%', textAlign: 'center' }}>ID / Adm No</th>
+                                                    <th style={{ width: '9%', textAlign: 'left' }}>Course</th>
+                                                    <th style={{ width: '10%', textAlign: 'left' }}>Branch</th>
+                                                    <th style={{ width: '6%', textAlign: 'center' }}>Year</th>
+                                                    <th style={{ width: '24%', textAlign: 'left' }}>Route & Stage</th>
+                                                    <th style={{ width: '10%', textAlign: 'center' }}>Bus Pass Status</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
                                                 {list.map((p, idx) => {
                                                     const hasPass = isUsingBusPass(p);
+                                                    const pinDisplay = p.pin_no && p.pin_no !== 'N/A' ? p.pin_no : '—';
                                                     return (
                                                         <tr key={p.id || p._id || idx}>
                                                             <td className="col-sno">{idx + 1}</td>
-                                                            <td className="col-name">{p.student_name || '—'}</td>
-                                                            <td className="col-id">{p.admission_no || p.admission_number || '—'}</td>
-                                                            <td className="col-course">
-                                                                {p.course || '—'}{p.branch ? ` (${p.branch})` : ''}
+                                                            <td style={{ textAlign: 'left', fontWeight: 600 }}>{p.student_name || '—'}</td>
+                                                            <td style={{ textAlign: 'center', fontFamily: 'ui-monospace, monospace', fontSize: '7px' }}>{pinDisplay}</td>
+                                                            <td style={{ textAlign: 'center', fontFamily: 'ui-monospace, monospace', fontSize: '7px' }}>{p.admission_no || p.admission_number || '—'}</td>
+                                                            <td style={{ textAlign: 'left' }}>{p.course || '—'}</td>
+                                                            <td style={{ textAlign: 'left' }}>{p.branch || '—'}</td>
+                                                            <td style={{ textAlign: 'center' }}>
+                                                                {p.year_of_study ? `${p.year_of_study} Yr` : '—'}
                                                             </td>
-                                                            <td className="col-route">
+                                                            <td style={{ textAlign: 'left' }}>
                                                                 {p.route_name || 'Unassigned'} {p.stage_name ? `• ${p.stage_name}` : ''}
                                                             </td>
                                                             <td style={{ textAlign: 'center', fontWeight: 'bold' }}>
@@ -623,27 +649,34 @@ const PassengerReport = forwardRef(({
                                             <thead>
                                                 <tr>
                                                     <th className="col-sno">#</th>
-                                                    <th className="col-name">Student Name</th>
-                                                    <th className="col-id">ID / Adm No</th>
-                                                    <th style={{ width: '8%', textAlign: 'center' }}>Year</th>
-                                                    <th style={{ width: '20%', textAlign: 'left' }}>College</th>
-                                                    <th className="col-route">Route & Stage</th>
-                                                    <th style={{ width: '15%', textAlign: 'center' }}>Bus Pass Status</th>
+                                                    <th style={{ width: '16%', textAlign: 'left' }}>Student Name</th>
+                                                    <th style={{ width: '8%', textAlign: 'center' }}>Pin No</th>
+                                                    <th style={{ width: '8%', textAlign: 'center' }}>ID / Adm No</th>
+                                                    <th style={{ width: '8%', textAlign: 'left' }}>Course</th>
+                                                    <th style={{ width: '9%', textAlign: 'left' }}>Branch</th>
+                                                    <th style={{ width: '6%', textAlign: 'center' }}>Year</th>
+                                                    <th style={{ width: '13%', textAlign: 'left' }}>College</th>
+                                                    <th style={{ width: '18%', textAlign: 'left' }}>Route & Stage</th>
+                                                    <th style={{ width: '9%', textAlign: 'center' }}>Bus Pass Status</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
                                                 {list.map((p, idx) => {
                                                     const hasPass = isUsingBusPass(p);
+                                                    const pinDisplay = p.pin_no && p.pin_no !== 'N/A' ? p.pin_no : '—';
                                                     return (
                                                         <tr key={p.id || p._id || idx}>
                                                             <td className="col-sno">{idx + 1}</td>
-                                                            <td className="col-name">{p.student_name || '—'}</td>
-                                                            <td className="col-id">{p.admission_no || p.admission_number || '—'}</td>
+                                                            <td style={{ textAlign: 'left', fontWeight: 600 }}>{p.student_name || '—'}</td>
+                                                            <td style={{ textAlign: 'center', fontFamily: 'ui-monospace, monospace', fontSize: '7px' }}>{pinDisplay}</td>
+                                                            <td style={{ textAlign: 'center', fontFamily: 'ui-monospace, monospace', fontSize: '7px' }}>{p.admission_no || p.admission_number || '—'}</td>
+                                                            <td style={{ textAlign: 'left' }}>{p.course || '—'}</td>
+                                                            <td style={{ textAlign: 'left' }}>{p.branch || '—'}</td>
                                                             <td style={{ textAlign: 'center' }}>
                                                                 {p.year_of_study ? `${p.year_of_study} Yr` : '—'}
                                                             </td>
                                                             <td style={{ textAlign: 'left' }}>{p.college || '—'}</td>
-                                                            <td className="col-route">
+                                                            <td style={{ textAlign: 'left' }}>
                                                                 {p.route_name || 'Unassigned'} {p.stage_name ? `• ${p.stage_name}` : ''}
                                                             </td>
                                                             <td style={{ textAlign: 'center', fontWeight: 'bold' }}>

@@ -790,6 +790,7 @@ const fetchPassengerReportData = async (data) => {
         academicYear: academicYear,
         campusName: data.campusName || '',
         isRequestsReport: Boolean(data.isRequestsReport),
+        filters: data.filters || null,
         assignedBusByRoute,
     };
 };
@@ -971,6 +972,8 @@ const renderTemplate = async (template, data) => {
         htmlMarkup = htmlMarkup.replaceAll('/PYDAH_LOGO_PHOTO.jpg', logoBase64);
     }
 
+    const needsExternalAssets = template !== 'passenger-report';
+
     // 5. Wrap inside standard print-friendly HTML Shell
     const fullHtml = `<!DOCTYPE html>
 <html>
@@ -978,10 +981,10 @@ const renderTemplate = async (template, data) => {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${title}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
+    ${needsExternalAssets ? `<link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script defer src="https://cdn.tailwindcss.com"></script>` : ''}
     <style>
         body {
             font-family: 'Outfit', 'Inter', sans-serif;
