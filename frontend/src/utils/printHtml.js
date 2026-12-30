@@ -32,11 +32,19 @@ export function printHtmlDocument(html, title, onClose, options) {
             cleanup();
             return;
         }
-        win.requestAnimationFrame(() => {
-            win.focus();
-            win.print();
-            win.onafterprint = cleanup;
-        });
+        const hasTailwindCdn = Boolean(win.document?.querySelector('script[src*="tailwindcss"]'));
+        const startPrint = () => {
+            win.requestAnimationFrame(() => {
+                win.focus();
+                win.print();
+                win.onafterprint = cleanup;
+            });
+        };
+        if (hasTailwindCdn) {
+            setTimeout(startPrint, 150);
+        } else {
+            startPrint();
+        }
     };
 
     iframe.onload = triggerPrint;
