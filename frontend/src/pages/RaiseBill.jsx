@@ -4,11 +4,11 @@ import Layout from '../components/Layout';
 import Loader from '../components/Loader';
 import {
     Plus, Trash2, History, Truck, Printer, AlertCircle,
-    Edit, Calendar, ChevronDown, ChevronUp, Filter, FileText, ChevronRight, Package, User, Tag, Bus
+    Edit, Calendar, ChevronDown, ChevronUp, Filter, FileText, ChevronRight, Package, User, Tag, Bus, Download
 } from 'lucide-react';
 import BillPrint from '../components/BillPrint';
 import { apiFetch, API_BASE } from '../utils/api';
-import { printHtmlDocument } from '../utils/printHtml';
+import { printHtmlDocument, exportBillsByDateAsExcel } from '../utils/printHtml';
 import { hasPermission } from '../utils/permissions';
 import { computeBillTotals, getLineTotal } from '../utils/billCalculations';
 
@@ -291,6 +291,9 @@ const RaiseBill = () => {
     const [printBill, setPrintBill] = useState(null);
     const [loadError, setLoadError] = useState('');
     const [selectedBusFilter, setSelectedBusFilter] = useState('all');
+    const [exportFromDate, setExportFromDate] = useState('');
+    const [exportToDate, setExportToDate] = useState('');
+    const [exportingExcel, setExportingExcel] = useState(false);
     const [expandedBillKey, setExpandedBillKey] = useState(null);
     const [isFormVehicleDropdownOpen, setIsFormVehicleDropdownOpen] = useState(false);
 
@@ -897,6 +900,45 @@ const RaiseBill = () => {
         }
     };
 
+    const handleExportBillsExcel = async () => {
+        if (exportFromDate && exportToDate && exportFromDate > exportToDate) {
+            alert('From date cannot be after To date.');
+            return;
+        }
+        setExportingExcel(true);
+        try {
+            const queryParams = new URLSearchParams();
+            if (selectedBusFilter && selectedBusFilter !== 'all') {
+                queryParams.append('busId', selectedBusFilter);
+            }
+            if (exportFromDate) queryParams.append('fromDate', exportFromDate);
+            if (exportToDate) queryParams.append('toDate', exportToDate);
+            const qs = queryParams.toString();
+            const billsUrl = qs ? `${API}/inventory/bills?${qs}` : `${API}/inventory/bills`;
+            const billsRes = await apiFetch(billsUrl);
+            const billsData = await billsRes.json();
+            const billsList = Array.isArray(billsData)
+                ? billsData
+                : (billsData?.bills || []);
+
+            if (billsList.length === 0) {
+                alert('No bills found for the selected date range.');
+                return;
+            }
+
+            await exportBillsByDateAsExcel(billsList, {
+                fromDate: exportFromDate,
+                toDate: exportToDate,
+                busFilter: selectedBusFilter,
+            });
+        } catch (error) {
+            console.error('Error exporting bills to Excel:', error);
+            alert('Failed to export bills to Excel.');
+        } finally {
+            setExportingExcel(false);
+        }
+    };
+
     useEffect(() => {
         if (pageTab === PAGE_TABS.view) {
             fetchBillsList(selectedBusFilter, currentPage);
@@ -1255,36 +1297,64 @@ const RaiseBill = () => {
 
             {pageTab === PAGE_TABS.view && (
                 <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-4 sm:p-5 animate-in fade-in duration-200">
-                    <div className="flex flex-col sm:flex-row gap-3 justify-between items-stretch sm:items-center mb-5">
-                        <div className="relative flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 sm:py-1.5 shrink-0 w-full sm:w-auto">
-                            <Filter size={14} className="text-slate-400 absolute left-3 pointer-events-none" />
-                            <select
-                                className="w-full pl-6 pr-5 bg-transparent border-none outline-none text-xs font-bold text-slate-705 cursor-pointer appearance-none"
-                                value={selectedBusFilter}
-                                onChange={(e) => {
-                                    setSelectedBusFilter(e.target.value);
-                                    setCurrentPage(1);
-                                }}
-                            >
-                                <option value="all">All Fleet Activity</option>
-                                <option value={CENTRAL_STORE}>Central Store</option>
-                                <optgroup label="Buses">
-                                    {buses.map((b) => (
-                                        <option key={b._id} value={b.busNumber}>{b.busNumber} ({b.type})</option>
-                                    ))}
-                                </optgroup>
-                                <optgroup label="Other Vehicles">
-                                    {otherVehicles.map((o) => (
-                                        <option key={o._id} value={o.vehicleNumber}>{o.vehicleNumber} ({o.type})</option>
-                                    ))}
-                                </optgroup>
-                            </select>
-                            <ChevronDown size={13} className="text-slate-400 absolute right-3 pointer-events-none" />
+                    <div className="flex flex-col lg:flex-row gap-3 justify-between items-stretch lg:items-center mb-5">
+                        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
+                            <div className="relative flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 sm:py-1.5 shrink-0 w-full sm:w-auto">
+                                <Filter size={14} className="text-slate-400 absolute left-3 pointer-events-none" />
+                                <select
+                                    className="w-full pl-6 pr-5 bg-transparent border-none outline-none text-xs font-bold text-slate-705 cursor-pointer appearance-none"
+                                    value={selectedBusFilter}
+                                    onChange={(e) => {
+                                        setSelectedBusFilter(e.target.value);
+                                        setCurrentPage(1);
+                                    }}
+                                >
+                                    <option value="all">All Fleet Activity</option>
+                                    <option value={CENTRAL_STORE}>Central Store</option>
+                                    <optgroup label="Buses">
+                                        {buses.map((b) => (
+                                            <option key={b._id} value={b.busNumber}>{b.busNumber} ({b.type})</option>
+                                        ))}
+                                    </optgroup>
+                                    <optgroup label="Other Vehicles">
+                                        {otherVehicles.map((o) => (
+                                            <option key={o._id} value={o.vehicleNumber}>{o.vehicleNumber} ({o.type})</option>
+                                        ))}
+                                    </optgroup>
+                                </select>
+                                <ChevronDown size={13} className="text-slate-400 absolute right-3 pointer-events-none" />
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+                                <span className="text-[11px] font-bold text-slate-500">From</span>
+                                <input
+                                    type="date"
+                                    value={exportFromDate}
+                                    onChange={(e) => setExportFromDate(e.target.value)}
+                                    className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500/20"
+                                />
+                                <span className="text-[11px] font-bold text-slate-500">To</span>
+                                <input
+                                    type="date"
+                                    value={exportToDate}
+                                    onChange={(e) => setExportToDate(e.target.value)}
+                                    className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500/20"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={handleExportBillsExcel}
+                                    disabled={exportingExcel}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                                >
+                                    <Download size={13} />
+                                    <span>{exportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+                                </button>
+                            </div>
                         </div>
                         <button
                             type="button"
                             onClick={() => switchTab(PAGE_TABS.raise)}
-                            className="bg-[#2563EB] text-white px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-blue-700 shadow-sm transition-all active:scale-95 cursor-pointer w-full sm:w-auto"
+                            className="bg-[#2563EB] text-white px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-blue-700 shadow-sm transition-all active:scale-95 cursor-pointer w-full lg:w-auto shrink-0"
                         >
                             <Plus size={14} /> New Bill
                         </button>
@@ -1368,7 +1438,7 @@ const RaiseBill = () => {
                                                         <td className="px-5 py-3.5 whitespace-nowrap">
                                                             <div className="flex items-center gap-2 text-slate-800 font-bold">
                                                                 <Calendar size={13} className="text-slate-400" />
-                                                                {new Date(bill.date).toLocaleDateString()}
+                                                                {new Date(bill.date).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                                                             </div>
                                                         </td>
                                                         <td className="px-5 py-3.5 whitespace-nowrap font-black text-blue-600">

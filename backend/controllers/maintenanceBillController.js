@@ -630,8 +630,21 @@ exports.deleteBillByNumber = async (req, res) => {
 
 exports.getBills = async (req, res) => {
     try {
-        const { busId, page, limit } = req.query;
+        const { busId, page, limit, fromDate, toDate } = req.query;
         const query = {};
+
+        if (fromDate || toDate) {
+            query.date = {};
+            if (fromDate) {
+                const start = new Date(`${fromDate}T00:00:00.000Z`);
+                if (!isNaN(start.getTime())) query.date.$gte = start;
+            }
+            if (toDate) {
+                const end = new Date(`${toDate}T23:59:59.999Z`);
+                if (!isNaN(end.getTime())) query.date.$lte = end;
+            }
+            if (Object.keys(query.date).length === 0) delete query.date;
+        }
 
         if (busId && busId !== 'all') {
             if (isCentralStoreId(busId)) {

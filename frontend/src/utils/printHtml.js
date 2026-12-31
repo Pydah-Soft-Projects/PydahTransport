@@ -386,3 +386,249 @@ export async function exportRequestsReportAsExcel(html, filename) {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
+
+/**
+ * Export Maintenance Bills grouped by date into an .xlsx workbook with a Summary sheet
+ * and one subsheet per date.
+ */
+export async function exportBillsByDateAsExcel(bills = [], { fromDate = '', toDate = '', busFilter = 'all' } = {}) {
+    if (typeof document === 'undefined' || !Array.isArray(bills) || bills.length === 0) return;
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'PydahTransport';
+    workbook.created = new Date();
+
+    const thinBorder = {
+        top: { style: 'thin', color: { argb: 'FF000000' } },
+        left: { style: 'thin', color: { argb: 'FF000000' } },
+        bottom: { style: 'thin', color: { argb: 'FF000000' } },
+        right: { style: 'thin', color: { argb: 'FF000000' } },
+    };
+
+    const formatNum = (v) => Number(v || 0);
+    const getVehicleText = (bill) => {
+        if (Array.isArray(bill.busIds) && bill.busIds.length > 0) {
+            const labels = bill.busIds
+                .map((b) => (typeof b === 'string' ? b : (b?.busNumber || b?.vehicleNumber || '')))
+                .filter(Boolean);
+            if (labels.length > 0) return [...new Set(labels)].join(', ');
+        }
+        return bill.busId?.busNumber || bill.busId?.vehicleNumber || (typeof bill.busId === 'string' ? bill.busId : 'N/A');
+    };
+    const getItemsText = (bill) => {
+        const list = bill.items || bill.lines || [];
+        return list
+            .map((line) => {
+                const name = line.itemId?.itemName
+                    ? (line.variantName ? `${line.itemId.itemName} - ${line.variantName}` : line.itemId.itemName)
+                    : (line.description || line.variantName || 'Item');
+                const qty = line.quantity != null ? `x${line.quantity}` : '';
+                return `${name} ${qty}`.trim();
+            })
+            .filter(Boolean)
+            .join('; ');
+    };
+    const toDateKey = (rawDate) => {
+        if (!rawDate) return 'Unknown-Date';
+        if (typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())) {
+            return rawDate.trim();
+        }
+        const d = new Date(rawDate);
+        if (isNaN(d.getTime())) return 'Unknown-Date';
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        return `${yyyy}-${mm}-${dd}`;
+    };
+    const formatSheetTabName = (dateKey) => {
+        if (dateKey === 'Unknown-Date') return 'Unknown-Date';
+        const [yyyy, mm, dd] = dateKey.split('-');
+        return `${dd}-${mm}-${yyyy}`;
+    };
+    const formatDisplayDate = (dateKey) => {
+        if (dateKey === 'Unknown-Date') return 'Unknown Date';
+        const [yyyy, mm, dd] = dateKey.split('-');
+        return `${dd}/${mm}/${yyyy}`;
+    };
+
+    // Group bills by YYYY-MM-DD
+    const dateMap = new Map();
+    bills.forEach((bill) => {
+        const key = toDateKey(bill.date || bill.billDate || bill.createdAt);
+        if (!dateMap.has(key)) dateMap.set(key, []);
+        dateMap.get(key).push(bill);
+    });
+
+    const sortedDateKeys = Array.from(dateMap.keys()).sort();
+
+    // 1. Summary Sheet
+    const summaryWs = workbook.addWorksheet('Summary');
+    summaryWs.views = [{ showGridLines: true }];
+    const rangeLabel = fromDate || toDate
+        ? `${fromDate ? formatDisplayDate(fromDate) : 'Start'} to ${toDate ? formatDisplayDate(toDate) : 'End'}`
+        : 'All Dates';
+    const vehicleLabel = busFilter && busFilter !== 'all' ? busFilter : 'All Fleet';
+
+    const titleRow = summaryWs.addRow(['Vehicle Maintenance & Spares Bills — Date-Wise Summary']);
+    titleRow.font = { name: 'Calibri', size: 13, bold: true };
+    const metaRow = summaryWs.addRow([`Date Range: ${rangeLabel}  |  Vehicle: ${vehicleLabel}  |  Total Bills: ${bills.length}`]);
+    metaRow.font = { name: 'Calibri', size: 10, bold: true };
+    summaryWs.addRow([]);
+
+    const sumHeaders = ['S.No', 'Date', 'No. of Bills', 'Subtotal', 'Tax / GST', 'Discount', 'Grand Total'];
+    const sumHeaderRow = summaryWs.addRow(sumHeaders);
+    sumHeaderRow.eachCell((cell) => {
+        cell.border = thinBorder;
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' } };
+        cell.font = { name: 'Calibri', size: 10, bold: true };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    });
+
+    let grandSub = 0;
+    let grandTax = 0;
+    let grandDisc = 0;
+    let grandTot = 0;
+
+    sortedDateKeys.forEach((dateKey, idx) => {
+        const list = dateMap.get(dateKey);
+        const sub = list.reduce((s, b) => s + formatNum(b.subtotal), 0);
+        const tax = list.reduce((s, b) => s + formatNum(b.taxTotal ?? b.gstTotal), 0);
+        const disc = list.reduce((s, b) => s + formatNum(b.discountTotal), 0);
+        const tot = list.reduce((s, b) => s + formatNum(b.totalAmount ?? b.grandTotal), 0);
+        grandSub += sub;
+        grandTax += tax;
+        grandDisc += disc;
+        grandTot += tot;
+
+        const r = summaryWs.addRow([idx + 1, formatDisplayDate(dateKey), list.length, sub, tax, disc, tot]);
+        r.eachCell((cell, col) => {
+            cell.border = thinBorder;
+            cell.font = { name: 'Calibri', size: 10 };
+            cell.alignment = { vertical: 'middle', horizontal: col <= 3 ? 'center' : 'right' };
+            if (col >= 4) cell.numFmt = '#,##0.00';
+        });
+    });
+
+    const sumTotalRow = summaryWs.addRow(['', 'Total', bills.length, grandSub, grandTax, grandDisc, grandTot]);
+    sumTotalRow.eachCell((cell, col) => {
+        cell.border = thinBorder;
+        cell.font = { name: 'Calibri', size: 10, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F0F0' } };
+        cell.alignment = { vertical: 'middle', horizontal: col <= 3 ? 'center' : 'right' };
+        if (col >= 4) cell.numFmt = '#,##0.00';
+    });
+
+    summaryWs.columns.forEach((col, i) => {
+        col.width = i === 1 ? 16 : i === 0 ? 8 : 15;
+    });
+
+    // 2. Per-Date Subsheets
+    const usedSheetNames = new Set(['Summary']);
+    sortedDateKeys.forEach((dateKey) => {
+        const list = dateMap.get(dateKey);
+        let sheetName = formatSheetTabName(dateKey).slice(0, 31);
+        let suffix = 1;
+        while (usedSheetNames.has(sheetName)) {
+            sheetName = `${formatSheetTabName(dateKey).slice(0, 27)}_${suffix++}`;
+        }
+        usedSheetNames.add(sheetName);
+
+        const ws = workbook.addWorksheet(sheetName);
+        ws.views = [{ showGridLines: true }];
+
+        const dayTotal = list.reduce((s, b) => s + formatNum(b.totalAmount ?? b.grandTotal), 0);
+        const h1 = ws.addRow([`Maintenance & Spares Bills — ${formatDisplayDate(dateKey)}`]);
+        h1.font = { name: 'Calibri', size: 13, bold: true };
+        const h2 = ws.addRow([`Total Bills: ${list.length}  |  Day Total: ₹${dayTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`]);
+        h2.font = { name: 'Calibri', size: 10, bold: true };
+        ws.addRow([]);
+
+        const headers = ['S.No', 'Bill No', 'Date', 'Vendor', 'Vehicle / Bus', 'Items', 'Subtotal', 'Tax / GST', 'Discount', 'Grand Total', 'Remarks', 'Raised By'];
+        const headerRow = ws.addRow(headers);
+        headerRow.eachCell((cell) => {
+            cell.border = thinBorder;
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' } };
+            cell.font = { name: 'Calibri', size: 10, bold: true };
+            cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        });
+
+        let daySub = 0;
+        let dayTax = 0;
+        let dayDisc = 0;
+        let dayGrand = 0;
+
+        list.forEach((bill, idx) => {
+            const sub = formatNum(bill.subtotal);
+            const tax = formatNum(bill.taxTotal ?? bill.gstTotal);
+            const disc = formatNum(bill.discountTotal);
+            const tot = formatNum(bill.totalAmount ?? bill.grandTotal);
+            daySub += sub;
+            dayTax += tax;
+            dayDisc += disc;
+            dayGrand += tot;
+
+            const row = ws.addRow([
+                idx + 1,
+                bill.billNo ? `#${bill.billNo}` : 'N/A',
+                formatDisplayDate(dateKey),
+                bill.vendorId?.name || 'Unknown',
+                getVehicleText(bill),
+                getItemsText(bill),
+                sub,
+                tax,
+                disc,
+                tot,
+                bill.remarks || '',
+                bill.adminName || 'Admin',
+            ]);
+            row.eachCell((cell, col) => {
+                cell.border = thinBorder;
+                cell.font = { name: 'Calibri', size: 10 };
+                if (col >= 7 && col <= 10) {
+                    cell.alignment = { vertical: 'middle', horizontal: 'right' };
+                    cell.numFmt = '#,##0.00';
+                } else {
+                    cell.alignment = { vertical: 'middle', horizontal: col <= 3 ? 'center' : 'left', wrapText: true };
+                }
+            });
+        });
+
+        const totalRow = ws.addRow(['', '', '', '', '', 'Total', daySub, dayTax, dayDisc, dayGrand, '', '']);
+        totalRow.eachCell((cell, col) => {
+            cell.border = thinBorder;
+            cell.font = { name: 'Calibri', size: 10, bold: true };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F0F0' } };
+            if (col >= 7 && col <= 10) {
+                cell.alignment = { vertical: 'middle', horizontal: 'right' };
+                cell.numFmt = '#,##0.00';
+            } else {
+                cell.alignment = { vertical: 'middle', horizontal: col === 6 ? 'right' : 'center' };
+            }
+        });
+
+        ws.columns.forEach((column, idx) => {
+            let maxLen = 10;
+            column.eachCell({ includeEmpty: false }, (cell, rowNumber) => {
+                if (rowNumber <= 3) return;
+                const val = cell.value ? String(cell.value) : '';
+                if (val.length > maxLen) maxLen = val.length;
+            });
+            column.width = Math.min(Math.max(maxLen + 3, idx === 0 ? 7 : 11), 42);
+        });
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const suffixName = fromDate || toDate
+        ? `-${fromDate ? formatSheetTabName(fromDate) : 'start'}-to-${toDate ? formatSheetTabName(toDate) : 'end'}`
+        : '';
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `Maintenance-Bills${suffixName}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
