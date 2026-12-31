@@ -74,12 +74,20 @@ const BillPrint = ({ billData, vendor, bus }) => {
 
     const formattedDate = getFormattedPrintDate(billData);
     const getPrintVehicleNumber = () => {
-        if (billData.vehicleDisplayLabel) return billData.vehicleDisplayLabel;
-        const busIds = billData.busIds || [];
-        if (busIds.length > 1) {
-            return "Multiple Vehicles";
+        const busIds = Array.isArray(billData.busIds) ? billData.busIds : [];
+        if (busIds.length > 0) {
+            const labels = busIds
+                .map((b) => (typeof b === 'string' ? b : (b?.busNumber || b?.vehicleNumber || '')))
+                .filter(Boolean);
+            const uniqueLabels = [...new Set(labels)];
+            if (uniqueLabels.length > 0) {
+                return uniqueLabels.join(', ');
+            }
         }
-        const singleBus = busIds[0] || bus || billData.items?.[0]?.busId || billData.busId;
+        if (billData.vehicleDisplayLabel && !String(billData.vehicleDisplayLabel).startsWith('Multiple Vehicles')) {
+            return billData.vehicleDisplayLabel;
+        }
+        const singleBus = bus || billData.items?.[0]?.busId || billData.busId;
         if (!singleBus) return 'N/A';
         if (typeof singleBus === 'string') return singleBus;
         return singleBus.busNumber || singleBus.vehicleNumber || 'N/A';
