@@ -324,7 +324,7 @@ function calculateTransportFareAdjustment(originalFare, studentYear, revisedFees
     const type = String(match.concessionType || 'REVISED').toUpperCase();
     const payable = type === 'CONCESSION'
         ? Math.max(0, amount - adjustmentAmount)
-        : adjustmentAmount;
+        : Math.min(amount, adjustmentAmount);
 
     return {
         original_fare: amount,
@@ -2939,8 +2939,8 @@ const submitRouteChangeRequest = async (req, res) => {
                                     oldConcessionFare = Math.max(0, oldFare - Number(match.revisedAmount));
                                     newConcessionFare = Math.max(0, new_fare - Number(match.revisedAmount));
                                 } else {
-                                    oldConcessionFare = Number(match.revisedAmount);
-                                    newConcessionFare = Number(match.revisedAmount);
+                                    oldConcessionFare = Math.min(oldFare, Number(match.revisedAmount));
+                                    newConcessionFare = Math.min(new_fare, Number(match.revisedAmount));
                                 }
                                 fareDiff = newConcessionFare - oldConcessionFare;
                             }
