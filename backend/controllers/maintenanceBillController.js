@@ -167,6 +167,8 @@ const buildBillDocument = async ({ body, vehicle, vehicleType, existingAttachmen
         taxes: body.taxes,
         gstPercent: body.gstPercent,
         grandTotalOverride: body.grandTotalOverride,
+        labourCharge: body.labourCharge,
+        labourDiscount: body.labourDiscount,
         insuranceClaimAmount: body.insuranceClaimAmount,
         lines: incomingLines
     });
@@ -234,6 +236,8 @@ const buildBillDocument = async ({ body, vehicle, vehicleType, existingAttachmen
         taxes: totals.billTaxes,
         discountAmount: toNumber(body.discountAmount, 0),
         discountPercent: toNumber(body.discountPercent, 0),
+        labourCharge: totals.labourCharge,
+        labourDiscount: totals.labourDiscount,
         insuranceClaimAmount: totals.insuranceClaimAmount,
         subtotal: totals.subtotal,
         discountTotal: totals.discountTotal,

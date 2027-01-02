@@ -119,6 +119,8 @@ const maintenanceBillSchema = new mongoose.Schema({
     discountTotal: { type: Number, default: 0 },
     taxTotal: { type: Number, default: 0 },
     computedGrandTotal: { type: Number, default: 0 },
+    labourCharge: { type: Number, default: 0, min: 0 },
+    labourDiscount: { type: Number, default: 0, min: 0 },
     insuranceClaimAmount: { type: Number, default: 0 },
     grandTotalOverride: { type: Number, default: null },
     grandTotal: { type: Number, default: 0 },

@@ -44,7 +44,10 @@ const BillPrint = ({ billData, vendor, bus }) => {
     const subtotal = Number(billData.subtotal ?? computed.subtotal);
     const discountTotal = Number(billData.discountTotal ?? computed.discountTotal ?? 0);
     const gstTotal = Number(billData.gstTotal ?? billData.taxTotal ?? computed.taxTotal ?? computed.gstTotal ?? 0);
+    const labourCharge = Number(billData.labourCharge ?? computed.labourCharge ?? 0);
+    const labourDiscount = Number(billData.labourDiscount ?? computed.labourDiscount ?? 0);
     const computedGrandTotal = Number(billData.computedGrandTotal ?? computed.computedGrandTotal ?? (subtotal + gstTotal));
+    const preInsuranceTotal = round2(computedGrandTotal + labourCharge - labourDiscount);
     const insuranceClaimAmount = Number(billData.insuranceClaimAmount ?? computed.insuranceClaimAmount ?? 0);
     const grandTotal = Number(billData.totalAmount ?? billData.grandTotal ?? computed.grandTotal);
 
@@ -244,11 +247,23 @@ const BillPrint = ({ billData, vendor, bus }) => {
                             <span>₹{formatCurrency(gstTotal)}</span>
                         </div>
                     )}
+                    {labourCharge > 0 && (
+                        <div className="text-right whitespace-nowrap">
+                            <span className="font-bold">Labour:</span>{' '}
+                            <span>+ ₹{formatCurrency(labourCharge)}</span>
+                        </div>
+                    )}
+                    {labourDiscount > 0 && (
+                        <div className="text-right whitespace-nowrap text-red-600">
+                            <span className="font-bold">Labour Discount:</span>{' '}
+                            <span>- ₹{formatCurrency(labourDiscount)}</span>
+                        </div>
+                    )}
                     {insuranceClaimAmount > 0 ? (
                         <>
                             <div className="bill-grand-total-row text-right whitespace-nowrap">
                                 <span className="font-bold">Grand Total:</span>{' '}
-                                <span>₹{formatCurrency(computedGrandTotal)}</span>
+                                <span>₹{formatCurrency(preInsuranceTotal)}</span>
                             </div>
                             <div className="text-right whitespace-nowrap text-red-600">
                                 <span className="font-bold">Insurance Claim:</span>{' '}

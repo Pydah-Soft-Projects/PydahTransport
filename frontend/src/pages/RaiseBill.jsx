@@ -159,6 +159,8 @@ const emptyBillFormData = {
     discountAmount: '',
     discountPercent: '',
     grandTotalOverride: '',
+    labourCharge: '',
+    labourDiscount: '',
     insuranceClaimAmount: '',
     notes: '',
     items: [{ ...emptyBillLineItem }]
@@ -230,6 +232,8 @@ const mapBillToFormData = (bill) => {
         discountPercent: bill.discountPercent || '',
         grandTotalOverride: bill.grandTotalOverride ?? '',
         notes: bill.notes || bill.rawDescription || '',
+        labourCharge: bill.labourCharge ?? '',
+        labourDiscount: bill.labourDiscount ?? '',
         insuranceClaimAmount: bill.insuranceClaimAmount ?? '',
         items: (bill.items || bill.lines || []).map((alloc) => {
             const itemDoc = alloc.itemId;
@@ -698,6 +702,8 @@ const RaiseBill = () => {
         discountMode: billFormData.discountMode,
         discountAmount: parseFloat(billFormData.discountAmount) || 0,
         discountPercent: parseFloat(billFormData.discountPercent) || 0,
+        labourCharge: parseFloat(billFormData.labourCharge) || 0,
+        labourDiscount: parseFloat(billFormData.labourDiscount) || 0,
         insuranceClaimAmount: parseFloat(billFormData.insuranceClaimAmount) || 0,
         taxes: buildBillTaxesPayload(),
         grandTotalOverride: billFormData.grandTotalOverride === '' || billFormData.grandTotalOverride == null
@@ -742,6 +748,8 @@ const RaiseBill = () => {
         discountMode: billFormData.discountMode,
         discountAmount: billFormData.discountAmount,
         discountPercent: billFormData.discountPercent,
+        labourCharge: billFormData.labourCharge,
+        labourDiscount: billFormData.labourDiscount,
         insuranceClaimAmount: billFormData.insuranceClaimAmount,
         taxes: buildBillTaxesPayload(),
         grandTotalOverride: billFormData.grandTotalOverride,
@@ -797,6 +805,8 @@ const RaiseBill = () => {
             taxes: buildBillTaxesPayload(),
             discountAmount: billFormData.discountAmount,
             discountPercent: billFormData.discountPercent,
+            labourCharge: billFormData.labourCharge,
+            labourDiscount: billFormData.labourDiscount,
             insuranceClaimAmount: billFormData.insuranceClaimAmount,
             notes: billFormData.notes,
             subtotal: totals.subtotal,
@@ -2147,6 +2157,19 @@ const RaiseBill = () => {
                                         )}
 
                                         <div className="border-t border-slate-50 pt-3.5">
+                                            <label className="block text-[9px] font-black uppercase text-slate-400 mb-1 tracking-wider">Labour Discount (₹)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                placeholder="0.00"
+                                                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 outline-none focus:ring-4 focus:ring-blue-50 focus:border-blue-500 transition-all"
+                                                value={billFormData.labourDiscount}
+                                                onChange={(e) => setBillFormData({ ...billFormData, labourDiscount: e.target.value })}
+                                            />
+                                        </div>
+
+                                        <div className="border-t border-slate-50 pt-3.5">
                                             <label className="block text-[9px] font-black uppercase text-slate-400 mb-1 tracking-wider">Notes / Description</label>
                                             <textarea
                                                 rows="2"
@@ -2845,6 +2868,18 @@ const RaiseBill = () => {
                                                 <span>Total Tax (GST)</span>
                                                 <span className="text-slate-800 font-bold">₹{formatCurrency(billTotals.taxTotal ?? billTotals.gstTotal ?? 0)}</span>
                                             </div>
+                                            {billTotals.labourCharge > 0 && (
+                                                <div className="flex justify-between text-emerald-700 font-bold">
+                                                    <span>Labour Charges</span>
+                                                    <span>+ ₹{formatCurrency(billTotals.labourCharge)}</span>
+                                                </div>
+                                            )}
+                                            {billTotals.labourDiscount > 0 && (
+                                                <div className="flex justify-between text-red-500 font-bold">
+                                                    <span>Labour Discount</span>
+                                                    <span>- ₹{formatCurrency(billTotals.labourDiscount)}</span>
+                                                </div>
+                                            )}
                                             {billTotals.insuranceClaimAmount > 0 && (
                                                 <div className="flex justify-between text-amber-600 font-bold">
                                                     <span>Insurance Claim</span>

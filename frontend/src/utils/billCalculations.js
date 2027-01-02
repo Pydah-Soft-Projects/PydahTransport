@@ -151,12 +151,19 @@ export const computeBillTotals = (bill = {}) => {
     const taxTotal = round2(computedLines.reduce((sum, line) => sum + line.gstAmount, 0));
     const computedGrandTotal = round2(computedLines.reduce((sum, line) => sum + line.finalAmount, 0));
 
+    const labourCharge = Math.max(0, toNumber(bill.labourCharge, 0));
+    const labourDiscount = Math.max(0, toNumber(bill.labourDiscount, 0));
     const insuranceClaimAmount = toNumber(bill.insuranceClaimAmount, 0);
 
     const overrideRaw = bill.grandTotalOverride;
     const hasOverride = overrideRaw !== null && overrideRaw !== undefined && overrideRaw !== '';
     const grandTotalOverride = hasOverride ? round2(toNumber(overrideRaw, computedGrandTotal)) : null;
-    const grandTotal = round2((grandTotalOverride !== null ? grandTotalOverride : computedGrandTotal) - insuranceClaimAmount);
+    const grandTotal = round2(
+        (grandTotalOverride !== null ? grandTotalOverride : computedGrandTotal)
+        + labourCharge
+        - labourDiscount
+        - insuranceClaimAmount
+    );
 
     const billTaxes = taxMode === 'billLevel'
         ? normalizeTaxEntries(bill.taxes, bill.gstPercent)
@@ -173,6 +180,8 @@ export const computeBillTotals = (bill = {}) => {
         computedGrandTotal,
         grandTotalOverride,
         grandTotal,
+        labourCharge,
+        labourDiscount,
         insuranceClaimAmount,
         billTaxes
     };
